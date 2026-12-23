@@ -66,3 +66,7 @@ You can find more about it [here](https://github.com/Aelion-Solutions/aelion-aer
 
 Aelion Cloud Panel connects to this repo via HTTP/S and fetches the latest released compat yaml file to determine what to download.
 Based on server requirements it caches and installs the plugin(s) automatically.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).
