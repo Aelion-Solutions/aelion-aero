@@ -60,7 +60,7 @@ jobs:
 
       - name: Build Java modules for CodeQL
         if: matrix.language == 'java-kotlin'
-        run: bash ./gradlew compileJava --no-daemon
+        run: bash ./gradlew clean compileJava --no-daemon --no-build-cache --rerun-tasks
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3
