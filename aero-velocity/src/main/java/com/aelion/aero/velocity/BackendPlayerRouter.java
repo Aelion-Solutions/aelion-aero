@@ -11,6 +11,9 @@ import org.slf4j.Logger;
  */
 final class BackendPlayerRouter {
 
+    /** Equivalent to Velocity PostOrder.EARLY; runs before default priority (0) routers. */
+    private static final short EARLY_PRIORITY = 16383;
+
     private final BackendRegistryService registryService;
     private final Logger logger;
 
@@ -19,7 +22,7 @@ final class BackendPlayerRouter {
         this.logger = logger;
     }
 
-    @Subscribe
+    @Subscribe(priority = EARLY_PRIORITY)
     public void onChooseInitialServer(PlayerChooseInitialServerEvent event) {
         Optional<RegisteredServer> target = registryService.resolveInitialServer(null);
         if (target.isEmpty()) {
