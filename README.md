@@ -6,7 +6,7 @@
 
 Paper/Spigot, Velocity, and BungeeCord/Waterfall (legacy) plugins that connect Aelion Servers to
 [Aelion Cloud](https://github.com/Aelion-Solutions/aelion-cloud). 
-In normal cases you dont have to download these manually. This repo is for transparency.
+In normal cases you don't have to download these manually. This repo is for transparency.
 
 ## Modules
 
@@ -20,14 +20,14 @@ In normal cases you dont have to download these manually. This repo is for trans
 | `aero-paper-1_17` | `aero-paper-1_17-<version>.jar` | Paper **1.17–1.20.x** |
 | `aero-paper-1_21` | `aero-paper-1_21-<version>.jar` | Paper **1.21.x** |
 | `aero-paper-26` | `aero-paper-26-<version>.jar` | Paper **26.x** |
-| `aero-velocity` | `aero-velocity-<version>.jar` | Velocity **3.4.x** (main proxy support) |
+| `aero-velocity` | `aero-velocity-<version>.jar` | Velocity **4.4.x** (main proxy support) |
 | `aero-bungee` | `aero-bungee-<version>.jar` | BungeeCord / Waterfall (legacy support) |
 
 Compatibility matrix: [`compat/aero-compat.yml`](compat/aero-compat.yml).
 
 ## Build
-Building is not documented, so this repo is for viewing the code to make sure its safe for you.
-Releases build artifacts and packages automatically, if you want to build it yourself for whatever reason you should understand how.
+Building is not documented, so this repo is for viewing the code to make sure it's safe for you.
+Releases build artifacts and packages automatically; if you want to build it yourself for whatever reason you should understand how.
 
 ## aero-api 
 
@@ -38,7 +38,7 @@ Releases build artifacts and packages automatically, if you want to build it you
 aero-api is a small library/api interface to communicate with the cloud service. 
 It holds the connection and decides who gets priority and what is allowed. 
 
-You can find more about is [here](https://github.com/Aelion-Solutions/aelion-aero/wiki/API).
+You can find more about it [here](https://github.com/Aelion-Solutions/aelion-aero/wiki/API).
 
 
 
@@ -64,5 +64,5 @@ You can find more about is [here](https://github.com/Aelion-Solutions/aelion-aer
 
 ## Cloud Installation - How it works
 
-Aelion Cloud AEpi / Panel connects to this repo via HTTP/S and fetches the latest released compat yaml file to detewrmine what to download.
+Aelion Cloud Panel connects to this repo via HTTP/S and fetches the latest released compat yaml file to determine what to download.
 Based on server requirements it caches and installs the plugin(s) automatically.
