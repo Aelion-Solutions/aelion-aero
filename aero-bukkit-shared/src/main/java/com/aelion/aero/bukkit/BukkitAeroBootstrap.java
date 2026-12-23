@@ -134,6 +134,10 @@ public final class BukkitAeroBootstrap {
             selfStatusReporter.stop();
             selfStatusReporter = null;
         }
+        if (motdTracker != null) {
+            motdTracker.stop();
+            motdTracker = null;
+        }
         if (controlHttpServer != null) {
             controlHttpServer.stop();
             controlHttpServer = null;
