@@ -9,6 +9,9 @@
   ],
   "commitMessagePrefix": "chore(deps):",
   "prConcurrentLimit": 4,
+  "gradle-wrapper": {
+    "enabled": false
+  },
   "packageRules": [
     {
       "groupName": "GitHub Actions",
@@ -19,8 +22,7 @@
     {
       "groupName": "Gradle minor and patch updates",
       "matchManagers": [
-        "gradle",
-        "gradle-wrapper"
+        "gradle"
       ],
       "matchUpdateTypes": [
         "minor",
