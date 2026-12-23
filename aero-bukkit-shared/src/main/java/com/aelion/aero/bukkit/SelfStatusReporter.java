@@ -25,6 +25,7 @@ import java.util.logging.Logger;
 public final class SelfStatusReporter {
 
     private static final long PERIOD_MS = 3_000L;
+    private static final long HEARTBEAT_INTERVAL_MS = 30_000L;
 
     private final AtomicReference<AeroConfig> configRef;
     private final MotdTracker motdTracker;
@@ -37,6 +38,7 @@ public final class SelfStatusReporter {
     private String lastMotdSent;
     private int lastPlayersSent = Integer.MIN_VALUE;
     private int lastMaxSent = Integer.MIN_VALUE;
+    private long lastPushAtMs;
 
     SelfStatusReporter(
             AtomicReference<AeroConfig> configRef,
@@ -82,21 +84,25 @@ public final class SelfStatusReporter {
         final String motd = motdTracker.motd();
         final int players = roster.size();
         final int max = roster.maxPlayers();
-        if (unchanged(motd, players, max) || !pushInFlight.compareAndSet(false, true)) {
+        final long nowMs = System.currentTimeMillis();
+        if (unchanged(motd, players, max, nowMs) || !pushInFlight.compareAndSet(false, true)) {
             return;
         }
         try {
-            pushStatus(config, motd, players, max);
+            pushStatus(config, motd, players, max, nowMs);
         } finally {
             pushInFlight.set(false);
         }
     }
 
-    private boolean unchanged(String motd, int players, int max) {
+    private boolean unchanged(String motd, int players, int max, long nowMs) {
+        if (lastPushAtMs == 0L || (nowMs - lastPushAtMs) >= HEARTBEAT_INTERVAL_MS) {
+            return false;
+        }
         return motd.equals(lastMotdSent) && players == lastPlayersSent && max == lastMaxSent;
     }
 
-    private void pushStatus(AeroConfig cfg, String motd, int players, int max) {
+    private void pushStatus(AeroConfig cfg, String motd, int players, int max, long nowMs) {
         try {
             PanelHttp http = panelHttp == null ? null : panelHttp.get();
             PanelClient client = http == null
@@ -106,6 +112,7 @@ public final class SelfStatusReporter {
             lastMotdSent = motd;
             lastPlayersSent = players;
             lastMaxSent = max;
+            lastPushAtMs = nowMs;
         } catch (PanelNotConfiguredException ignored) {
             // nothing to do
         } catch (PanelApiException e) {
