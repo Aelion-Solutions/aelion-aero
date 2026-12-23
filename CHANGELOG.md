@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.4](https://github.com/Aelion-Solutions/aelion-aero/compare/v0.6.3...v0.6.4) (2026-12-23)
+
+
+### Features
+
+* add connection tactic basics and add async support to remove load from maint ([01f6244](https://github.com/Aelion-Solutions/aelion-aero/commit/01f6244f1dfd6daf726392c52da1ab56c1af09cb))
+* **proxy:** pick best lobby via group connection tactics ([f31dbda](https://github.com/Aelion-Solutions/aelion-aero/commit/f31dbda01ba93c25e85268ad76fec185954ac643))
+* target Velocity 4.4.1 / Paper 26.4.1 and run initial routing at early priority ([6ae91cf](https://github.com/Aelion-Solutions/aelion-aero/commit/6ae91cf4654eb6266808e047536357eeeb7caab0))
+
+
+### Bug Fixes
+
+* **bukkit:** re-heartbeat self/status every 30s before 60s Redis TTL expires ([7f85de5](https://github.com/Aelion-Solutions/aelion-aero/commit/7f85de510297b6f4490c0340216c3b8c9daf34b7))
+* **bukkit:** refresh MotdTracker when base server MOTD changes without pings ([525186b](https://github.com/Aelion-Solutions/aelion-aero/commit/525186b9053f5376c7caecf8378c1e014cc8b9e9))
+* **ci:** disable Gradle build cache during CodeQL Java extraction ([f770942](https://github.com/Aelion-Solutions/aelion-aero/commit/f770942eac696e22addb7760e4ff497759e0b971))
+
+
+### Performance Improvements
+
+* keep panel I/O off the game thread ([2887720](https://github.com/Aelion-Solutions/aelion-aero/commit/288772084c1729b9c8f9229e914a33a5cb98c578))
+
 ## [0.6.3](https://github.com/Aelion-Solutions/aelion-aero/compare/v0.6.2...v0.6.3) (2026-07-28)
 
 
