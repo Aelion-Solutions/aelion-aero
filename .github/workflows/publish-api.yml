@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: [self-hosted, linux, aelion]
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
