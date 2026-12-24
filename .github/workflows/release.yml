@@ -123,8 +123,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish aero-api to GitHub Packages
+      - name: Publish aero-api to Aelion Maven and GitHub Packages
         run: bash ./gradlew :aero-api:publish --no-daemon -Pversion="${{ steps.version.outputs.version }}"
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MVN_USER: ${{ secrets.MVN_USER || secrets.AELION_MAVEN_USER }}
+          MVN_TOKEN: ${{ secrets.MVN_TOKEN || secrets.AELION_MAVEN_TOKEN }}

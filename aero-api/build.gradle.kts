@@ -52,16 +52,39 @@ publishing {
         }
     }
     repositories {
-        maven {
-            name = "GitHubPackages"
-            url = uri("https://maven.pkg.github.com/Aelion-Solutions/aelion-aero")
-            credentials {
-                username = (findProperty("gpr.user") as String?)
-                    ?: System.getenv("GITHUB_ACTOR")
-                    ?: "github-actions"
-                password = (findProperty("gpr.key") as String?)
-                    ?: System.getenv("GITHUB_TOKEN")
-                    ?: ""
+        val ghToken = (findProperty("gpr.key") as String?)
+            ?: System.getenv("GITHUB_TOKEN")
+            ?: ""
+        if (ghToken.isNotBlank()) {
+            maven {
+                name = "GitHubPackages"
+                url = uri("https://maven.pkg.github.com/Aelion-Solutions/aelion-aero")
+                credentials {
+                    username = (findProperty("gpr.user") as String?)
+                        ?: System.getenv("GITHUB_ACTOR")
+                        ?: "github-actions"
+                    password = ghToken
+                }
+            }
+        }
+        val mvnUser = (findProperty("aelion.maven.user") as String?)
+            ?: System.getenv("MVN_USER")
+            ?: System.getenv("AELION_MAVEN_USER")
+            ?: ""
+        val mvnToken = (findProperty("aelion.maven.token") as String?)
+            ?: (findProperty("aelion.maven.password") as String?)
+            ?: System.getenv("MVN_TOKEN")
+            ?: System.getenv("AELION_MAVEN_TOKEN")
+            ?: ""
+        if (mvnUser.isNotBlank() && mvnToken.isNotBlank()) {
+            maven {
+                name = "AelionMaven"
+                val repo = if (project.version.toString().endsWith("-SNAPSHOT")) "snapshots" else "releases"
+                url = uri("https://maven.aelion.solutions/$repo")
+                credentials {
+                    username = mvnUser
+                    password = mvnToken
+                }
             }
         }
     }
