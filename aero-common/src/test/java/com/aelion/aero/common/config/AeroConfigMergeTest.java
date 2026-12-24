@@ -198,4 +198,36 @@ class AeroConfigMergeTest {
         assertEquals(1, added.size());
         assertEquals("future-knob", added.get(0));
     }
+
+    @Test
+    void identityOverlayPreservesApiWhitelistFromOperatorYaml() throws Exception {
+        Files.write(
+                temp.resolve("config.yml"),
+                ("config-version: 1\n"
+                        + "api:\n"
+                        + "  whitelist:\n"
+                        + "    enabled: true\n"
+                        + "    mode: enforce\n"
+                        + "    allow-read-without-whitelist: true\n"
+                        + "    allowed-plugins:\n"
+                        + "      - AelionSigns\n"
+                        + "      - AelionNPCs\n"
+                        + "    allowed-packages:\n"
+                        + "      - com.aelion.plugins\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(
+                AeroIdentity.pathIn(temp),
+                ("{\n"
+                        + "  \"panelUrl\": \"https://panel.local\",\n"
+                        + "  \"serverId\": \"srv_1\",\n"
+                        + "  \"token\": \"secret\"\n"
+                        + "}\n").getBytes(StandardCharsets.UTF_8));
+
+        AeroConfig cfg = AeroConfigLoader.loadMerged(temp);
+        assertTrue(cfg.apiWhitelist().enabled());
+        assertEquals(AeroConfig.ApiWhitelistConfig.Mode.ENFORCE, cfg.apiWhitelist().mode());
+        assertTrue(cfg.apiWhitelist().allowReadWithoutWhitelist());
+        assertTrue(cfg.apiWhitelist().isAllowed("aelionsigns", "org.other.Class"));
+        assertTrue(cfg.apiWhitelist().isAllowed("Unknown", "com.aelion.plugins.signs.Wall"));
+        assertFalse(cfg.apiWhitelist().isAllowed("EvilPlugin", "com.evil.Spy"));
+    }
 }

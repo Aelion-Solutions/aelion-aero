@@ -31,8 +31,12 @@ Releases build artifacts and packages automatically; if you want to build it you
 
 ## aero-api 
 
-> [!WARNING]
-> For now *ANY* plugin can interact with the aero-api (there is no whitelist yet) meaning those can also control the cloud, so keep that in mind when adding unvetted plugins!
+> [!NOTE]
+> Restrict which plugins may call `AeroFleetService` via `api.whitelist` in `config.yml`
+> (`enabled: true`, `mode: enforce` or `warn`, `allowed-plugins`, and/or `allowed-packages`).
+> Set `allow-read-without-whitelist: true` if unvetted plugins may read fleet snapshots while
+> mutating/transfer/kick/refresh calls remain restricted. Default is `enabled: false` for
+> backward compatibility.
 
 
 aero-api is a small library/api interface to communicate with the cloud service. 

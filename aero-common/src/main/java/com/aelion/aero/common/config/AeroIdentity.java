@@ -104,7 +104,9 @@ public final class AeroIdentity {
         String url = panelUrl == null ? "" : panelUrl.trim();
         String id = serverId == null ? "" : serverId.trim();
         String tok = token == null ? "" : token.trim();
-        return new AeroConfig(url, id, tok, panelInsecureSsl, mergedControl);
+        AeroConfig.ApiWhitelistConfig baseWhitelist =
+                base == null ? AeroConfig.ApiWhitelistConfig.disabled() : base.apiWhitelist();
+        return new AeroConfig(url, id, tok, panelInsecureSsl, mergedControl, baseWhitelist);
     }
 
     public String panelUrl() {
