@@ -10,6 +10,7 @@ import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.FleetTransferResolver;
+import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -24,6 +25,7 @@ import java.util.logging.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 
@@ -42,6 +44,7 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
     private final Logger logger;
     private final AtomicReference<AeroConfig> configRef;
     private final FleetSnapshotCache cache;
+    private final ApiWhitelistGuard whitelistGuard;
     private final AeroIo aeroIo;
 
     public BukkitFleetService(
@@ -70,6 +73,37 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
                         logger.log(Level.WARNING, message, thrown);
                     }
                 });
+        this.whitelistGuard = new ApiWhitelistGuard(
+                () -> {
+                    AeroConfig cfg = configRef.get();
+                    return cfg == null ? AeroConfig.ApiWhitelistConfig.disabled() : cfg.apiWhitelist();
+                },
+                BukkitFleetService::resolvePluginName,
+                (message, thrown) -> logger.log(Level.WARNING, message));
+    }
+
+    private static String resolvePluginName(Class<?> callerClass) {
+        if (callerClass == null) {
+            return null;
+        }
+        try {
+            JavaPlugin providing = JavaPlugin.getProvidingPlugin(callerClass);
+            if (providing != null) {
+                return providing.getName();
+            }
+        } catch (Throwable ignored) {
+            // Fall through to classloader match for non-JavaPlugin loaders / test harnesses.
+        }
+        ClassLoader targetLoader = callerClass.getClassLoader();
+        if (targetLoader == null || Bukkit.getPluginManager() == null) {
+            return null;
+        }
+        for (Plugin p : Bukkit.getPluginManager().getPlugins()) {
+            if (p != null && p.getClass().getClassLoader() == targetLoader) {
+                return p.getName();
+            }
+        }
+        return null;
     }
 
     public void start() {
@@ -90,49 +124,38 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
 
     @Override
     public boolean isConfigured() {
+        whitelistGuard.checkAccess("isConfigured", true);
         AeroConfig config = configRef.get();
         return config != null && config.isPanelConfigured();
     }
 
     @Override
     public void refresh() {
+        whitelistGuard.checkAccess("refresh", false);
         cache.refresh();
     }
 
     @Override
     public List<FleetServerSnapshot> listServers() {
+        whitelistGuard.checkAccess("listServers", true);
         return cache.listServers();
     }
 
     @Override
     public List<FleetGroupSnapshot> listGroups() {
+        whitelistGuard.checkAccess("listGroups", true);
         return cache.listGroups();
     }
 
     @Override
     public boolean connectPlayer(UUID playerId, String proxyServerName) {
-        if (playerId == null || Strings.isBlank(proxyServerName)) {
-            return false;
-        }
-        Player player = Bukkit.getPlayer(playerId);
-        if (player == null || !player.isOnline()) {
-            return false;
-        }
-        try {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            DataOutputStream out = new DataOutputStream(bytes);
-            out.writeUTF("Connect");
-            out.writeUTF(proxyServerName.trim());
-            player.sendPluginMessage(plugin, BUNGEE_CHANNEL, bytes.toByteArray());
-            return true;
-        } catch (IOException e) {
-            logger.log(Level.WARNING, "Failed to send Connect for " + player.getName(), e);
-            return false;
-        }
+        whitelistGuard.checkAccess("connectPlayer", false);
+        return connectPlayerInternal(playerId, proxyServerName);
     }
 
     @Override
     public boolean kickPlayer(UUID playerId, String message) {
+        whitelistGuard.checkAccess("kickPlayer", false);
         if (playerId == null) {
             return false;
         }
@@ -160,17 +183,40 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
 
     @Override
     public boolean transferToServer(UUID playerId, String serverIdOrName) {
-        FleetServerSnapshot target = FleetTransferResolver.findServer(listServers(), serverIdOrName);
+        whitelistGuard.checkAccess("transferToServer", false);
+        FleetServerSnapshot target = FleetTransferResolver.findServer(cache.listServers(), serverIdOrName);
         String proxy = FleetTransferResolver.proxyNameOf(target);
-        return connectPlayer(playerId, proxy);
+        return connectPlayerInternal(playerId, proxy);
     }
 
     @Override
     public boolean transferToGroup(UUID playerId, String groupIdOrName) {
-        FleetGroupSnapshot group = FleetTransferResolver.findGroup(listGroups(), groupIdOrName);
+        whitelistGuard.checkAccess("transferToGroup", false);
+        FleetGroupSnapshot group = FleetTransferResolver.findGroup(cache.listGroups(), groupIdOrName);
         FleetServerSnapshot member = FleetTransferResolver.pickJoinableMember(group);
         String proxy = FleetTransferResolver.proxyNameOf(member);
-        return connectPlayer(playerId, proxy);
+        return connectPlayerInternal(playerId, proxy);
+    }
+
+    private boolean connectPlayerInternal(UUID playerId, String proxyServerName) {
+        if (playerId == null || Strings.isBlank(proxyServerName)) {
+            return false;
+        }
+        Player player = Bukkit.getPlayer(playerId);
+        if (player == null || !player.isOnline()) {
+            return false;
+        }
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            DataOutputStream out = new DataOutputStream(bytes);
+            out.writeUTF("Connect");
+            out.writeUTF(proxyServerName.trim());
+            player.sendPluginMessage(plugin, BUNGEE_CHANNEL, bytes.toByteArray());
+            return true;
+        } catch (IOException e) {
+            logger.log(Level.WARNING, "Failed to send Connect for " + player.getName(), e);
+            return false;
+        }
     }
 
     @Override

@@ -2,3 +2,14 @@
 # Identity (panel URL, tokens, control, insecure SSL) lives in aero.ae
 # (injected by Aelion Cloud). Manual installs: create aero.ae next to this file.
 config-version: 1
+
+# Optional caller allowlist for AeroFleetService (default: disabled for compatibility).
+# Enable in production when untrusted plugins share this server.
+# api:
+#   whitelist:
+#     enabled: false
+#     mode: enforce # enforce | warn
+#     allow-read-without-whitelist: false
+#     allowed-plugins:
+#       - AelionSigns
+#     allowed-packages: []

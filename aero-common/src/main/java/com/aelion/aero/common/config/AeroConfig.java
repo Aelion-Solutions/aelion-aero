@@ -2,9 +2,14 @@ package com.aelion.aero.common.config;
 
 import com.aelion.aero.common.ControlApi;
 import com.aelion.aero.common.util.Strings;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Runtime configuration shared by Paper and Velocity.
@@ -16,9 +21,10 @@ public final class AeroConfig {
     private final String token;
     private final boolean panelInsecureSsl;
     private final ControlConfig control;
+    private final ApiWhitelistConfig apiWhitelist;
 
     public AeroConfig(String panelUrl, String serverId, String token, ControlConfig control) {
-        this(panelUrl, serverId, token, false, control);
+        this(panelUrl, serverId, token, false, control, ApiWhitelistConfig.disabled());
     }
 
     public AeroConfig(
@@ -28,15 +34,27 @@ public final class AeroConfig {
             boolean panelInsecureSsl,
             ControlConfig control
     ) {
+        this(panelUrl, serverId, token, panelInsecureSsl, control, ApiWhitelistConfig.disabled());
+    }
+
+    public AeroConfig(
+            String panelUrl,
+            String serverId,
+            String token,
+            boolean panelInsecureSsl,
+            ControlConfig control,
+            ApiWhitelistConfig apiWhitelist
+    ) {
         this.panelUrl = panelUrl == null ? "" : panelUrl.trim();
         this.serverId = serverId == null ? "" : serverId.trim();
         this.token = token == null ? "" : token.trim();
         this.panelInsecureSsl = panelInsecureSsl;
         this.control = control == null ? ControlConfig.disabled() : control;
+        this.apiWhitelist = apiWhitelist == null ? ApiWhitelistConfig.disabled() : apiWhitelist;
     }
 
     public static AeroConfig empty() {
-        return new AeroConfig("", "", "", false, ControlConfig.disabled());
+        return new AeroConfig("", "", "", false, ControlConfig.disabled(), ApiWhitelistConfig.disabled());
     }
 
     public String panelUrl() {
@@ -60,6 +78,10 @@ public final class AeroConfig {
 
     public ControlConfig control() {
         return control;
+    }
+
+    public ApiWhitelistConfig apiWhitelist() {
+        return apiWhitelist;
     }
 
     public boolean isPanelConfigured() {
@@ -96,7 +118,15 @@ public final class AeroConfig {
         if (controlObj instanceof Map) {
             control = ControlConfig.fromMap((Map<String, Object>) controlObj);
         }
-        return new AeroConfig(panelUrl, serverId, token, panelInsecureSsl, control);
+        ApiWhitelistConfig apiWhitelist = ApiWhitelistConfig.disabled();
+        Object apiObj = root.get("api");
+        if (apiObj instanceof Map) {
+            Object wlObj = ((Map<String, Object>) apiObj).get("whitelist");
+            if (wlObj instanceof Map) {
+                apiWhitelist = ApiWhitelistConfig.fromMap((Map<String, Object>) wlObj);
+            }
+        }
+        return new AeroConfig(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist);
     }
 
     private static String stringVal(Object value) {
@@ -187,6 +217,149 @@ public final class AeroConfig {
             } catch (NumberFormatException e) {
                 return defaultValue;
             }
+        }
+    }
+
+    /**
+     * Operator-configured plugin/package allowlist for {@code AeroFleetService} callers.
+     */
+    public static final class ApiWhitelistConfig {
+        public enum Mode {
+            ENFORCE,
+            WARN;
+
+            static Mode parse(String raw) {
+                if (raw == null) {
+                    return ENFORCE;
+                }
+                return "warn".equalsIgnoreCase(raw.trim()) ? WARN : ENFORCE;
+            }
+        }
+
+        private final boolean enabled;
+        private final Mode mode;
+        private final boolean allowReadWithoutWhitelist;
+        private final Set<String> allowedPlugins;
+        private final List<String> allowedPackages;
+
+        public ApiWhitelistConfig(
+                boolean enabled,
+                Mode mode,
+                boolean allowReadWithoutWhitelist,
+                List<String> allowedPlugins,
+                List<String> allowedPackages
+        ) {
+            this.enabled = enabled;
+            this.mode = mode == null ? Mode.ENFORCE : mode;
+            this.allowReadWithoutWhitelist = allowReadWithoutWhitelist;
+            Set<String> plugins = new LinkedHashSet<String>();
+            if (allowedPlugins != null) {
+                for (String p : allowedPlugins) {
+                    if (p != null) {
+                        String norm = p.trim().toLowerCase(Locale.ROOT);
+                        if (!norm.isEmpty()) {
+                            plugins.add(norm);
+                        }
+                    }
+                }
+            }
+            this.allowedPlugins = Collections.unmodifiableSet(plugins);
+            List<String> pkgs = new ArrayList<String>();
+            if (allowedPackages != null) {
+                for (String pkg : allowedPackages) {
+                    if (pkg != null) {
+                        String norm = pkg.trim();
+                        if (!norm.isEmpty()) {
+                            if (norm.endsWith(".*")) {
+                                norm = norm.substring(0, norm.length() - 1);
+                            } else if (!norm.endsWith(".")) {
+                                norm = norm + ".";
+                            }
+                            pkgs.add(norm);
+                        }
+                    }
+                }
+            }
+            this.allowedPackages = Collections.unmodifiableList(pkgs);
+        }
+
+        public static ApiWhitelistConfig disabled() {
+            return new ApiWhitelistConfig(
+                    false,
+                    Mode.ENFORCE,
+                    false,
+                    Collections.<String>emptyList(),
+                    Collections.<String>emptyList()
+            );
+        }
+
+        public boolean enabled() {
+            return enabled;
+        }
+
+        public Mode mode() {
+            return mode;
+        }
+
+        public boolean allowReadWithoutWhitelist() {
+            return allowReadWithoutWhitelist;
+        }
+
+        public Set<String> allowedPlugins() {
+            return allowedPlugins;
+        }
+
+        public List<String> allowedPackages() {
+            return allowedPackages;
+        }
+
+        public boolean isAllowed(String pluginName, String className) {
+            if (!enabled) {
+                return true;
+            }
+            if (pluginName != null) {
+                String normPlugin = pluginName.trim().toLowerCase(Locale.ROOT);
+                if (!normPlugin.isEmpty() && allowedPlugins.contains(normPlugin)) {
+                    return true;
+                }
+            }
+            if (className != null && !className.trim().isEmpty()) {
+                String cls = className.trim();
+                for (String prefix : allowedPackages) {
+                    if (cls.startsWith(prefix)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public static ApiWhitelistConfig fromMap(Map<String, Object> map) {
+            if (map == null) {
+                return disabled();
+            }
+            boolean enabled = boolVal(map.get("enabled"), false);
+            Mode mode = Mode.parse(stringVal(map.get("mode")));
+            boolean allowRead = boolVal(map.get("allow-read-without-whitelist"), false);
+            List<String> plugins = stringList(map.get("allowed-plugins"));
+            List<String> packages = stringList(map.get("allowed-packages"));
+            return new ApiWhitelistConfig(enabled, mode, allowRead, plugins, packages);
+        }
+
+        private static List<String> stringList(Object raw) {
+            if (!(raw instanceof List)) {
+                return Collections.emptyList();
+            }
+            List<String> out = new ArrayList<String>();
+            for (Object item : (List<?>) raw) {
+                if (item != null) {
+                    String s = Objects.toString(item, "").trim();
+                    if (!s.isEmpty()) {
+                        out.add(s);
+                    }
+                }
+            }
+            return out;
         }
     }
 }
