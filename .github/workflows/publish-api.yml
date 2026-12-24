@@ -43,5 +43,5 @@ jobs:
           VERSION_OVERRIDE: ${{ inputs.version }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MVN_USER: ${{ secrets.MVN_USER || secrets.AELION_MAVEN_USER }}
-          MVN_TOKEN: ${{ secrets.MVN_TOKEN || secrets.AELION_MAVEN_TOKEN }}
+          AELION_MAVEN_USER: ${{ secrets.AELION_MAVEN_USER || secrets.MVN_USER }}
+          AELION_MAVEN_TOKEN: ${{ secrets.AELION_MAVEN_TOKEN || secrets.MVN_TOKEN }}
