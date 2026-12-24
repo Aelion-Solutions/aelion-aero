@@ -67,14 +67,16 @@ publishing {
                 }
             }
         }
-        val mvnUser = (findProperty("aelion.maven.user") as String?)
-            ?: System.getenv("MVN_USER")
+        val mvnUser = (findProperty("aelionMaven.user") as String?)
+            ?: (findProperty("aelion.maven.user") as String?)
             ?: System.getenv("AELION_MAVEN_USER")
+            ?: System.getenv("MVN_USER")
             ?: ""
-        val mvnToken = (findProperty("aelion.maven.token") as String?)
+        val mvnToken = (findProperty("aelionMaven.token") as String?)
+            ?: (findProperty("aelion.maven.token") as String?)
             ?: (findProperty("aelion.maven.password") as String?)
-            ?: System.getenv("MVN_TOKEN")
             ?: System.getenv("AELION_MAVEN_TOKEN")
+            ?: System.getenv("MVN_TOKEN")
             ?: ""
         if (mvnUser.isNotBlank() && mvnToken.isNotBlank()) {
             maven {
