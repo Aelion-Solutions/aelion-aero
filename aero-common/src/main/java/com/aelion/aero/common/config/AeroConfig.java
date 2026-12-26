@@ -22,9 +22,10 @@ public final class AeroConfig {
     private final boolean panelInsecureSsl;
     private final ControlConfig control;
     private final ApiWhitelistConfig apiWhitelist;
+    private final JoinQueueConfig joinQueue;
 
     public AeroConfig(String panelUrl, String serverId, String token, ControlConfig control) {
-        this(panelUrl, serverId, token, false, control, ApiWhitelistConfig.disabled());
+        this(panelUrl, serverId, token, false, control, ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
     }
 
     public AeroConfig(
@@ -34,7 +35,7 @@ public final class AeroConfig {
             boolean panelInsecureSsl,
             ControlConfig control
     ) {
-        this(panelUrl, serverId, token, panelInsecureSsl, control, ApiWhitelistConfig.disabled());
+        this(panelUrl, serverId, token, panelInsecureSsl, control, ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
     }
 
     public AeroConfig(
@@ -45,16 +46,30 @@ public final class AeroConfig {
             ControlConfig control,
             ApiWhitelistConfig apiWhitelist
     ) {
+        this(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, JoinQueueConfig.defaults());
+    }
+
+    public AeroConfig(
+            String panelUrl,
+            String serverId,
+            String token,
+            boolean panelInsecureSsl,
+            ControlConfig control,
+            ApiWhitelistConfig apiWhitelist,
+            JoinQueueConfig joinQueue
+    ) {
         this.panelUrl = panelUrl == null ? "" : panelUrl.trim();
         this.serverId = serverId == null ? "" : serverId.trim();
         this.token = token == null ? "" : token.trim();
         this.panelInsecureSsl = panelInsecureSsl;
         this.control = control == null ? ControlConfig.disabled() : control;
         this.apiWhitelist = apiWhitelist == null ? ApiWhitelistConfig.disabled() : apiWhitelist;
+        this.joinQueue = joinQueue == null ? JoinQueueConfig.defaults() : joinQueue;
     }
 
     public static AeroConfig empty() {
-        return new AeroConfig("", "", "", false, ControlConfig.disabled(), ApiWhitelistConfig.disabled());
+        return new AeroConfig(
+                "", "", "", false, ControlConfig.disabled(), ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
     }
 
     public String panelUrl() {
@@ -82,6 +97,10 @@ public final class AeroConfig {
 
     public ApiWhitelistConfig apiWhitelist() {
         return apiWhitelist;
+    }
+
+    public JoinQueueConfig joinQueue() {
+        return joinQueue;
     }
 
     public boolean isPanelConfigured() {
@@ -126,7 +145,12 @@ public final class AeroConfig {
                 apiWhitelist = ApiWhitelistConfig.fromMap((Map<String, Object>) wlObj);
             }
         }
-        return new AeroConfig(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist);
+        JoinQueueConfig joinQueue = JoinQueueConfig.defaults();
+        Object jqObj = root.get("join-queue");
+        if (jqObj instanceof Map) {
+            joinQueue = JoinQueueConfig.fromMap((Map<String, Object>) jqObj);
+        }
+        return new AeroConfig(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, joinQueue);
     }
 
     private static String stringVal(Object value) {
@@ -360,6 +384,97 @@ public final class AeroConfig {
                 }
             }
             return out;
+        }
+    }
+
+    /**
+     * Auto-scale join queue settings on proxies ({@code join-queue} in {@code config.yml}).
+     */
+    public static final class JoinQueueConfig {
+
+        public static final boolean DEFAULT_ENABLED = true;
+        public static final int DEFAULT_MAX_WAIT_SECONDS = 45;
+        public static final int DEFAULT_MAX_QUEUE_SIZE = 200;
+        public static final long DEFAULT_ACTIONBAR_INTERVAL_MS = 1500L;
+
+        private final boolean enabled;
+        private final int maxWaitSeconds;
+        private final int maxQueueSize;
+        private final long actionbarIntervalMs;
+
+        public JoinQueueConfig(
+                boolean enabled,
+                int maxWaitSeconds,
+                int maxQueueSize,
+                long actionbarIntervalMs
+        ) {
+            this.enabled = enabled;
+            this.maxWaitSeconds = maxWaitSeconds < 1 ? 1 : maxWaitSeconds;
+            this.maxQueueSize = maxQueueSize < 1 ? 1 : maxQueueSize;
+            this.actionbarIntervalMs = actionbarIntervalMs < 250L ? 250L : actionbarIntervalMs;
+        }
+
+        public static JoinQueueConfig defaults() {
+            return new JoinQueueConfig(
+                    DEFAULT_ENABLED,
+                    DEFAULT_MAX_WAIT_SECONDS,
+                    DEFAULT_MAX_QUEUE_SIZE,
+                    DEFAULT_ACTIONBAR_INTERVAL_MS);
+        }
+
+        public boolean enabled() {
+            return enabled;
+        }
+
+        public int maxWaitSeconds() {
+            return maxWaitSeconds;
+        }
+
+        public int maxQueueSize() {
+            return maxQueueSize;
+        }
+
+        public long actionbarIntervalMs() {
+            return actionbarIntervalMs;
+        }
+
+        public static JoinQueueConfig fromMap(Map<String, Object> map) {
+            if (map == null) {
+                return defaults();
+            }
+            boolean enabled = boolVal(map.get("enabled"), DEFAULT_ENABLED);
+            int maxWait = intVal(map.get("max-wait-seconds"), DEFAULT_MAX_WAIT_SECONDS);
+            int maxSize = intVal(map.get("max-queue-size"), DEFAULT_MAX_QUEUE_SIZE);
+            long intervalMs = longVal(map.get("actionbar-interval-ms"), DEFAULT_ACTIONBAR_INTERVAL_MS);
+            return new JoinQueueConfig(enabled, maxWait, maxSize, intervalMs);
+        }
+
+        private static int intVal(Object value, int defaultValue) {
+            if (value instanceof Number) {
+                return ((Number) value).intValue();
+            }
+            if (value == null) {
+                return defaultValue;
+            }
+            try {
+                return Integer.parseInt(Objects.toString(value).trim());
+            } catch (NumberFormatException e) {
+                return defaultValue;
+            }
+        }
+
+        private static long longVal(Object value, long defaultValue) {
+            if (value instanceof Number) {
+                return ((Number) value).longValue();
+            }
+            if (value == null) {
+                return defaultValue;
+            }
+            try {
+                return Long.parseLong(Objects.toString(value).trim());
+            } catch (NumberFormatException e) {
+                return defaultValue;
+            }
         }
     }
 }

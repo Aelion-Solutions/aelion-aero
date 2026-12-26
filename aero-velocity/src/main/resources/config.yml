@@ -2,3 +2,8 @@
 # Identity (panel URL, tokens, control, insecure SSL) lives in aero.ae
 # (injected by Aelion Cloud). Manual installs: create aero.ae next to this file.
 config-version: 1
+join-queue:
+  enabled: true
+  max-wait-seconds: 45
+  max-queue-size: 200
+  actionbar-interval-ms: 1500

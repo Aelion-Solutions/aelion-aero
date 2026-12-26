@@ -21,6 +21,11 @@ permissions:
     default: op
     children:
       aelion.aero.info: true
+  aelion.aero.broadcast:
+    description: Broadcast chat, title, and actionbar messages
+    default: op
+    children:
+      aelion.aero.info: true
   aelion.aero.admin:
     description: Reload config and admin actions
     default: op
@@ -28,6 +33,7 @@ permissions:
       aelion.aero.info: true
       aelion.aero.send: true
       aelion.aero.drain: true
+      aelion.aero.broadcast: true
   aelion.aero.create:
     description: Create servers/groups via panel (reserved)
     default: op

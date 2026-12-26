@@ -14,10 +14,13 @@ import com.aelion.aero.common.command.MassTransferPlanner;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.ConnectionTactics;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.control.ControlBroadcastResponse;
 import com.aelion.aero.common.control.ControlDrainRequest;
 import com.aelion.aero.common.control.ControlDrainResponse;
 import com.aelion.aero.common.control.ControlTransferRequest;
 import com.aelion.aero.common.control.ControlTransferResolver;
+import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.LocalServerState;
@@ -50,7 +53,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
     @Override
     public void execute(CommandSender sender, String[] args) {
         BungeePlatform platform = new BungeePlatform(sender);
-        if (!Permissions.allowsAny(platform::hasPermission)) {
+        if (!Permissions.allowsAny(platform::hasPermission) && !platform.isSenderQueued()) {
             platform.send(AeroCommandMessages.noPermission());
             return;
         }
@@ -60,7 +63,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
     @Override
     public Iterable<String> onTabComplete(CommandSender sender, String[] args) {
         BungeePlatform platform = new BungeePlatform(sender);
-        if (!Permissions.allowsAny(platform::hasPermission)) {
+        if (!Permissions.allowsAny(platform::hasPermission) && !platform.isSenderQueued()) {
             return Collections.emptyList();
         }
         List<String> names = plugin.getProxy().getPlayers().stream()
@@ -156,10 +159,14 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
                 return false;
             }
             BackendRegistryService registry = plugin.registryService();
+            BungeeFleetService fleet = plugin.bungeeFleetService();
+            List<FleetGroupSnapshot> fleetGroups = fleet == null
+                    ? Collections.emptyList()
+                    : fleet.cache().listGroups();
             // Fast path: resolve by cached registry group metadata without hitting Panel HTTP.
             if (Strings.isNotBlank(groupKey) && registry != null) {
-                java.util.Optional<ServerInfo> cachedGroupTarget = registry.resolveGroupTarget(
-                        groupKey, Collections.emptySet(), Collections.emptyMap());
+                java.util.Optional<ServerInfo> cachedGroupTarget = registry.resolveJoinableGroupTarget(
+                        groupKey, Collections.emptySet(), Collections.emptyMap(), fleetGroups);
                 if (cachedGroupTarget.isPresent()) {
                     player.connect(cachedGroupTarget.get());
                     return true;
@@ -186,19 +193,24 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
             ControlTransferResolver.Result resolved = ControlTransferResolver.resolve(
                     req,
                     plugin.aeroConfig(),
-                    Collections.emptyList(),
-                    Collections.emptyList(),
+                    fleet == null ? Collections.emptyList() : fleet.cache().listServers(),
+                    fleetGroups,
                     registryNames,
                     plugin.panelClient());
-            if (!resolved.isOk()) {
-                return false;
+            if (resolved.isOk()) {
+                ServerInfo target = plugin.getProxy().getServerInfo(resolved.proxyServerName());
+                if (target != null) {
+                    player.connect(target);
+                    return true;
+                }
             }
-            ServerInfo target = plugin.getProxy().getServerInfo(resolved.proxyServerName());
-            if (target == null) {
-                return false;
+            if (Strings.isNotBlank(groupKey) && Strings.isBlank(serverKey)) {
+                JoinQueueService queue = plugin.joinQueueService();
+                if (queue != null && queue.isEnabled()) {
+                    return queue.enqueue(player.getUniqueId(), groupKey).isAccepted();
+                }
             }
-            player.connect(target);
-            return true;
+            return false;
         }
 
         @Override
@@ -508,6 +520,58 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
             }
             return AeroCommandService.ActionResult.ok(
                     "Proxy maintenance " + (request.enabled() ? "ON" : "OFF") + ".");
+        }
+
+        @Override
+        public AeroCommandService.ActionResult broadcast(ControlBroadcastRequest request) {
+            BungeeBroadcastDispatcher dispatcher = plugin.broadcastDispatcher();
+            if (dispatcher == null) {
+                return AeroCommandService.ActionResult.error("Broadcast dispatcher unavailable.");
+            }
+            ControlBroadcastResponse resp = dispatcher.dispatch(request);
+            return AeroCommandService.ActionResult.ok(
+                    "Broadcast (" + resp.getType() + ") sent to §f"
+                            + resp.getDelivered() + "§a player(s).");
+        }
+
+        @Override
+        public boolean isSenderQueued() {
+            UUID id = senderId();
+            JoinQueueService queue = plugin.joinQueueService();
+            return id != null && queue != null && queue.isQueued(id);
+        }
+
+        @Override
+        public AeroCommandService.ActionResult leaveQueue() {
+            UUID id = senderId();
+            JoinQueueService queue = plugin.joinQueueService();
+            if (id == null || queue == null) {
+                return AeroCommandService.ActionResult.error("Join queue unavailable.");
+            }
+            String removedGroup = queue.removePlayer(id, JoinQueueService.RemovalReason.LEAVE_COMMAND);
+            if (removedGroup == null) {
+                return AeroCommandService.ActionResult.error("You are not currently in a join queue.");
+            }
+            return AeroCommandService.ActionResult.ok("Left join queue for §f" + removedGroup + "§a.");
+        }
+
+        @Override
+        public AeroCommandService.ActionResult queueStatus() {
+            JoinQueueService queue = plugin.joinQueueService();
+            if (queue == null) {
+                return AeroCommandService.ActionResult.error("Join queue unavailable.");
+            }
+            UUID id = senderId();
+            JoinQueueService.QueuePosition pos = id == null ? null : queue.positionOf(id);
+            if (pos != null) {
+                return AeroCommandService.ActionResult.ok(
+                        "Queued for §f" + pos.group() + " §7(#" + pos.position() + "/" + pos.groupSize()
+                                + ", " + pos.remainingSeconds() + "s left).");
+            }
+            return AeroCommandService.ActionResult.ok(
+                    "Join queue " + (queue.isEnabled() ? "enabled" : "disabled")
+                            + " — §f" + queue.totalQueued() + "§7 player(s) waiting across §f"
+                            + queue.activeGroupCount() + "§7 group(s).");
         }
     }
 

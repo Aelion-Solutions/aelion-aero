@@ -14,6 +14,8 @@ import com.aelion.aero.common.command.MassTransferPlanner;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.AeroConfigLoader;
 import com.aelion.aero.common.control.ConnectionTactics;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.control.ControlBroadcastResponse;
 import com.aelion.aero.common.control.ControlDrainRequest;
 import com.aelion.aero.common.control.ControlDrainResponse;
 import com.aelion.aero.common.control.ControlPlayerEntry;
@@ -58,6 +60,7 @@ public final class BukkitAeroBootstrap {
     private volatile BukkitDrainManager drainManager;
     private volatile LocalServerState localState;
     private volatile SelfStatusReporter selfStatusReporter;
+    private volatile BukkitBroadcastDispatcher broadcastDispatcher;
     private final ConnectionTactics.RoundRobinState sendRoundRobin = new ConnectionTactics.RoundRobinState();
 
     public BukkitAeroBootstrap(JavaPlugin plugin) {
@@ -132,6 +135,9 @@ public final class BukkitAeroBootstrap {
         if (roster == null) {
             roster = new OnlineRoster(plugin);
         }
+        if (broadcastDispatcher == null) {
+            broadcastDispatcher = new BukkitBroadcastDispatcher(plugin);
+        }
         localState = new LocalServerState(() -> {
             SelfStatusReporter reporter = selfStatusReporter;
             if (reporter != null) {
@@ -200,6 +206,11 @@ public final class BukkitAeroBootstrap {
             controlHttpServer.stop();
             controlHttpServer = null;
         }
+        if (roster != null) {
+            roster.stop();
+            roster = null;
+        }
+        broadcastDispatcher = null;
         plugin.getServer().getServicesManager().unregisterAll(plugin);
         if (fleetService != null) {
             fleetService.stop();
@@ -249,7 +260,8 @@ public final class BukkitAeroBootstrap {
                         fallback.token(),
                         fallback.panelInsecureSsl(),
                         fallback.control(),
-                        previous.apiWhitelist());
+                        previous.apiWhitelist(),
+                        fallback.joinQueue());
             }
             configRef.set(fallback);
         }
@@ -556,6 +568,28 @@ public final class BukkitAeroBootstrap {
             state.clearLocalState();
         }
         return AeroCommandService.ActionResult.ok("Local maintenance OFF.");
+    }
+
+    public AeroCommandService.ActionResult broadcast(ControlBroadcastRequest request) {
+        BukkitBroadcastDispatcher dispatcher = broadcastDispatcher;
+        if (dispatcher == null || !plugin.isEnabled()) {
+            return AeroCommandService.ActionResult.error("Broadcast dispatcher unavailable.");
+        }
+        String err = request == null ? "broadcast payload is required" : request.validate();
+        if (err != null) {
+            return AeroCommandService.ActionResult.error(err);
+        }
+        try {
+            ControlBroadcastResponse resp = dispatcher.dispatch(request);
+            return AeroCommandService.ActionResult.ok(
+                    "Broadcast (" + resp.getType() + ") sent to §f"
+                            + resp.getDelivered() + "§a player(s).");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return AeroCommandService.ActionResult.error("Broadcast interrupted.");
+        } catch (Exception e) {
+            return AeroCommandService.ActionResult.error("Broadcast failed: " + e.getMessage());
+        }
     }
 
     private static String formatSendSummary(

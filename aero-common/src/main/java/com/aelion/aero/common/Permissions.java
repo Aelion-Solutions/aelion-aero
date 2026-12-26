@@ -5,9 +5,9 @@ import java.util.function.Predicate;
 /**
  * Bukkit / Velocity permission nodes and shared allow checks.
  *
- * <p>{@code admin} implies {@code info}, {@code send}, and {@code drain}. {@code create},
- * {@code send}, and {@code drain} each imply {@code info} in code (Velocity has no YAML children).
- * They do not imply each other.
+ * <p>{@code admin} implies {@code info}, {@code send}, {@code drain}, and {@code broadcast}.
+ * {@code create}, {@code send}, {@code drain}, and {@code broadcast} each imply {@code info} in
+ * code (Velocity has no YAML children). They do not imply each other.
  */
 public final class Permissions {
 
@@ -19,6 +19,8 @@ public final class Permissions {
     public static final String SEND = "aelion.aero.send";
     /** Graceful drain & maintenance toggles (`/ae drain`, `/ae maintenance`). */
     public static final String DRAIN = "aelion.aero.drain";
+    /** Broadcast chat/title/actionbar messages (`/ae broadcast`, `/aes broadcast`). */
+    public static final String BROADCAST = "aelion.aero.broadcast";
 
     private Permissions() {
     }
@@ -29,7 +31,8 @@ public final class Permissions {
                 || hasPermission.test(ADMIN)
                 || hasPermission.test(CREATE)
                 || hasPermission.test(SEND)
-                || hasPermission.test(DRAIN);
+                || hasPermission.test(DRAIN)
+                || hasPermission.test(BROADCAST);
     }
 
     /** Reload / kick / transfer. */
@@ -52,12 +55,18 @@ public final class Permissions {
         return hasPermission.test(DRAIN) || hasPermission.test(ADMIN);
     }
 
+    /** Broadcast announcements (`broadcast`). Implied by `admin`. */
+    public static boolean allowsBroadcast(Predicate<String> hasPermission) {
+        return hasPermission.test(BROADCAST) || hasPermission.test(ADMIN);
+    }
+
     /** Outer command gate: any Aero node. */
     public static boolean allowsAny(Predicate<String> hasPermission) {
         return hasPermission.test(INFO)
                 || hasPermission.test(ADMIN)
                 || hasPermission.test(CREATE)
                 || hasPermission.test(SEND)
-                || hasPermission.test(DRAIN);
+                || hasPermission.test(DRAIN)
+                || hasPermission.test(BROADCAST);
     }
 }

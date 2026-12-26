@@ -8,6 +8,7 @@ import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.FleetTransferResolver;
 import com.aelion.aero.common.fleet.LocalServerState;
@@ -33,6 +34,7 @@ final class VelocityFleetService implements AeroFleetService {
     private final ProxyServer proxy;
     private final Supplier<AeroConfig> configSupplier;
     private final Supplier<BackendRegistryService> registrySupplier;
+    private final Supplier<JoinQueueService> joinQueueSupplier;
     private final FleetSnapshotCache cache;
     private final LocalServerState localState;
     private final AeroIo aeroIo;
@@ -43,12 +45,14 @@ final class VelocityFleetService implements AeroFleetService {
             Supplier<AeroConfig> configSupplier,
             Supplier<PanelHttp> panelHttpSupplier,
             Supplier<BackendRegistryService> registrySupplier,
+            Supplier<JoinQueueService> joinQueueSupplier,
             LocalServerState localState,
             AeroIo aeroIo
     ) {
         this.proxy = proxy;
         this.configSupplier = configSupplier;
         this.registrySupplier = registrySupplier;
+        this.joinQueueSupplier = joinQueueSupplier;
         this.localState = localState == null ? new LocalServerState() : localState;
         this.aeroIo = aeroIo;
         Function<AeroConfig, PanelClient> clientFactory = cfg -> {
@@ -169,16 +173,24 @@ final class VelocityFleetService implements AeroFleetService {
             return false;
         }
         BackendRegistryService registry = registrySupplier == null ? null : registrySupplier.get();
+        List<FleetGroupSnapshot> groups = cache.listGroups();
         if (registry != null) {
-            Optional<RegisteredServer> cached = registry.resolveGroupTarget(
-                    groupIdOrName, Collections.emptySet(), Collections.emptyMap());
+            Optional<RegisteredServer> cached = registry.resolveJoinableGroupTarget(
+                    groupIdOrName, Collections.emptySet(), Collections.emptyMap(), groups);
             if (cached.isPresent()) {
                 return connectPlayer(playerId, cached.get().getServerInfo().getName());
             }
         }
-        FleetGroupSnapshot group = FleetTransferResolver.findGroup(cache.listGroups(), groupIdOrName);
+        FleetGroupSnapshot group = FleetTransferResolver.findGroup(groups, groupIdOrName);
         FleetServerSnapshot member = FleetTransferResolver.pickJoinableMember(group);
-        return connectPlayer(playerId, FleetTransferResolver.proxyNameOf(member));
+        if (connectPlayer(playerId, FleetTransferResolver.proxyNameOf(member))) {
+            return true;
+        }
+        JoinQueueService queue = joinQueueSupplier == null ? null : joinQueueSupplier.get();
+        if (queue != null && queue.isEnabled() && proxy.getPlayer(playerId).isPresent()) {
+            return queue.enqueue(playerId, groupIdOrName).isAccepted();
+        }
+        return false;
     }
 
     @Override

@@ -9,6 +9,7 @@ import com.aelion.aero.common.command.AeroCommandService;
 import com.aelion.aero.common.command.AeroStatusSnapshot;
 import com.aelion.aero.common.command.DrainCommandArgs;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -174,6 +175,18 @@ public final class AeroPaperPlugin extends JavaPlugin {
                                             StringArgumentType.getString(ctx, "args"))))
                             .executes(ctx -> {
                                 dispatch(ctx.getSource().getSender(), new String[] {"maintenance"});
+                                return Command.SINGLE_SUCCESS;
+                            }))
+                    .then(Commands.literal("broadcast")
+                            .requires(stack -> Permissions.allowsBroadcast(stack.getSender()::hasPermission))
+                            .then(Commands.argument("args", StringArgumentType.greedyString())
+                                    .suggests((ctx, builder) -> suggestVerb("broadcast", ctx, builder))
+                                    .executes(ctx -> dispatchVerb(
+                                            ctx.getSource().getSender(),
+                                            "broadcast",
+                                            StringArgumentType.getString(ctx, "args"))))
+                            .executes(ctx -> {
+                                dispatch(ctx.getSource().getSender(), new String[] {"broadcast"});
                                 return Command.SINGLE_SUCCESS;
                             }))
                     // Fallback: forward unknown / proxy-only verbs to AeroCommandService for styled
@@ -384,6 +397,11 @@ public final class AeroPaperPlugin extends JavaPlugin {
         @Override
         public AeroCommandService.ActionResult setMaintenance(DrainCommandArgs.MaintenanceRequest request) {
             return bootstrap.setMaintenance(request);
+        }
+
+        @Override
+        public AeroCommandService.ActionResult broadcast(ControlBroadcastRequest request) {
+            return bootstrap.broadcast(request);
         }
     }
 }

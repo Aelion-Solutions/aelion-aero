@@ -3,6 +3,8 @@ package com.aelion.aero.bukkit;
 import com.aelion.aero.common.ControlApi;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.control.ControlBroadcastResponse;
 import com.aelion.aero.common.control.ControlDrainRequest;
 import com.aelion.aero.common.control.ControlDrainResponse;
 import com.aelion.aero.common.control.ControlHealthResponse;
@@ -63,9 +65,16 @@ final class BukkitControlHttpServer {
     private volatile ServerTelemetryCollector telemetryCollector;
     private volatile BukkitDrainManager drainManager;
     private volatile LocalServerState localState;
+    private volatile BroadcastHandler broadcastHandler;
     private volatile String boundAddress = "";
     private HttpServer server;
     private ExecutorService executor;
+
+    @FunctionalInterface
+    interface BroadcastHandler {
+        ControlBroadcastResponse dispatch(ControlBroadcastRequest request)
+                throws TimeoutException, InterruptedException, Exception;
+    }
 
     BukkitControlHttpServer(
             JavaPlugin plugin,
@@ -78,8 +87,35 @@ final class BukkitControlHttpServer {
             LocalServerState localState,
             BooleanSupplier readySupplier
     ) {
+        this(
+                plugin,
+                plugin.getLogger(),
+                configRef,
+                fleetSupplier,
+                panelClientSupplier,
+                roster,
+                telemetryCollector,
+                drainManager,
+                localState,
+                readySupplier,
+                new BukkitBroadcastDispatcher(plugin)::dispatch);
+    }
+
+    BukkitControlHttpServer(
+            JavaPlugin plugin,
+            Logger logger,
+            AtomicReference<AeroConfig> configRef,
+            Supplier<BukkitFleetService> fleetSupplier,
+            Supplier<PanelClient> panelClientSupplier,
+            OnlineRoster roster,
+            ServerTelemetryCollector telemetryCollector,
+            BukkitDrainManager drainManager,
+            LocalServerState localState,
+            BooleanSupplier readySupplier,
+            BroadcastHandler broadcastHandler
+    ) {
         this.plugin = plugin;
-        this.logger = plugin.getLogger();
+        this.logger = logger;
         this.configRef = configRef;
         this.fleetSupplier = fleetSupplier;
         this.panelClientSupplier = panelClientSupplier;
@@ -88,6 +124,11 @@ final class BukkitControlHttpServer {
         this.drainManager = drainManager;
         this.localState = localState;
         this.readySupplier = readySupplier == null ? () -> true : readySupplier;
+        this.broadcastHandler = broadcastHandler;
+    }
+
+    void setBroadcastHandler(BroadcastHandler broadcastHandler) {
+        this.broadcastHandler = broadcastHandler;
     }
 
     void setLocalState(LocalServerState localState) {
@@ -219,6 +260,17 @@ final class BukkitControlHttpServer {
             handleTransfer(exchange);
         });
 
+        created.createContext(ControlApi.BROADCAST_PATH, exchange -> {
+            if (!authorize(exchange, expectedToken)) {
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendError(exchange, 405, "method not allowed");
+                return;
+            }
+            handleBroadcast(exchange);
+        });
+
         created.setExecutor(pool);
         created.start();
         this.server = created;
@@ -318,10 +370,71 @@ final class BukkitControlHttpServer {
 
     private void handleListPlayers(HttpExchange exchange) throws IOException {
         OnlineRoster current = roster;
-        List<ControlPlayerEntry> entries = current == null
-                ? Collections.<ControlPlayerEntry>emptyList()
-                : current.snapshot();
+        if (current == null) {
+            sendJson(exchange, 200, ControlPlayersResponse.empty());
+            return;
+        }
+        List<ControlPlayerEntry> entries = null;
+        if (plugin != null && plugin.isEnabled()) {
+            try {
+                entries = Bukkit.getScheduler()
+                        .callSyncMethod(plugin, current::refreshLiveTelemetryOnMainThread)
+                        .get(2L, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable ignored) {
+                // Fall back to last cached snapshot if main thread busy or in test harness.
+            }
+        }
+        if (entries == null) {
+            entries = current.snapshot();
+        }
         sendJson(exchange, 200, ControlPlayersResponse.of(entries));
+    }
+
+    private void handleBroadcast(HttpExchange exchange) throws IOException {
+        ControlBroadcastRequest req;
+        try {
+            byte[] body = readBody(exchange);
+            req = AeroJson.mapper().readValue(body, ControlBroadcastRequest.class);
+        } catch (ControlHttpUtil.PayloadTooLargeException e) {
+            sendError(exchange, 413, "payload too large");
+            return;
+        } catch (Exception e) {
+            sendError(exchange, 400, "invalid broadcast payload");
+            return;
+        }
+        if (req == null) {
+            sendError(exchange, 400, "broadcast payload is required");
+            return;
+        }
+        String validationError = req.validate();
+        if (validationError != null) {
+            sendError(exchange, 400, validationError);
+            return;
+        }
+        BroadcastHandler handler = broadcastHandler;
+        if (handler == null) {
+            sendError(exchange, 503, "broadcast handler unavailable");
+            return;
+        }
+        if (plugin != null && !plugin.isEnabled()) {
+            sendError(exchange, 503, "server shutting down");
+            return;
+        }
+        try {
+            ControlBroadcastResponse resp = handler.dispatch(req);
+            sendJson(exchange, 200, resp);
+        } catch (TimeoutException e) {
+            sendError(exchange, 504, "main thread timed out");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            sendError(exchange, 503, "request interrupted");
+        } catch (IllegalStateException e) {
+            sendError(exchange, 503, "server shutting down");
+        } catch (Exception e) {
+            sendError(exchange, 500, "broadcast failed");
+        }
     }
 
     private void handleKick(HttpExchange exchange) throws IOException {

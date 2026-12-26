@@ -1,6 +1,7 @@
 package com.aelion.aero.velocity;
 
 import com.aelion.aero.api.AeroFleetService;
+import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.common.AeroConstants;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.AeroVersion;
@@ -8,6 +9,9 @@ import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.AeroConfigLoader;
+import com.aelion.aero.common.control.ConnectionTactics;
+import com.aelion.aero.common.control.JoinQueueService;
+import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.google.inject.Inject;
@@ -16,9 +20,21 @@ import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
+import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.server.RegisteredServer;
+import com.velocitypowered.api.scheduler.ScheduledTask;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.slf4j.Logger;
 
 /**
@@ -45,6 +61,10 @@ public final class AeroVelocityPlugin {
     private volatile AeroIo aeroIo;
     private volatile LocalServerState localState;
     private volatile VelocityFleetService fleetService;
+    private volatile PlayerSessionTracker sessionTracker;
+    private volatile VelocityBroadcastDispatcher broadcastDispatcher;
+    private volatile JoinQueueService joinQueueService;
+    private ScheduledTask joinQueueTickTask;
     private BackendRegistryService registryService;
     private ControlHttpServer controlHttpServer;
     private FleetNotifyService notifyService;
@@ -66,9 +86,30 @@ public final class AeroVelocityPlugin {
         closed = false;
         localState = new LocalServerState();
         aeroIo = new AeroIo((msg, err) -> logger.warn("{}", msg, err));
+        sessionTracker = new PlayerSessionTracker();
+        for (Player player : proxy.getAllPlayers()) {
+            sessionTracker.ensureConnected(player.getUniqueId());
+        }
+        broadcastDispatcher = new VelocityBroadcastDispatcher(proxy);
         registryService = new BackendRegistryService(proxy, logger);
+        joinQueueService = new JoinQueueService(
+                () -> aeroConfig.joinQueue(),
+                new VelocityJoinQueueBridge());
+        registryService.setOnAppliedListener(() -> {
+            JoinQueueService q = joinQueueService;
+            if (q != null) {
+                q.onBackendsUpdated();
+            }
+        });
         fleetService = new VelocityFleetService(
-                proxy, logger, this::aeroConfig, () -> panelHttp, () -> registryService, localState, aeroIo);
+                proxy,
+                logger,
+                this::aeroConfig,
+                () -> panelHttp,
+                () -> registryService,
+                () -> joinQueueService,
+                localState,
+                aeroIo);
         notifyService = new FleetNotifyService(this::aeroConfig, this::deliverNotify);
         notifyBridge = new VelocityFleetNotifyBridge(this, proxy, notifyService);
         notifyBridge.start();
@@ -79,7 +120,15 @@ public final class AeroVelocityPlugin {
             logger.error("Failed to load Aero config", e);
         }
         fleetService.start();
-        proxy.getEventManager().register(this, new BackendPlayerRouter(registryService, logger));
+        joinQueueTickTask = proxy.getScheduler().buildTask(this, () -> {
+            JoinQueueService q = joinQueueService;
+            if (q != null) {
+                q.tick();
+            }
+        }).delay(500L, TimeUnit.MILLISECONDS).repeat(500L, TimeUnit.MILLISECONDS).schedule();
+        proxy.getEventManager().register(
+                this,
+                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, logger));
         AeroVelocityCommand.register(this);
         logger.info("{} enabled on {}", AeroConstants.NAME, proxy.getVersion().getName());
     }
@@ -87,6 +136,19 @@ public final class AeroVelocityPlugin {
     @Subscribe
     public void onProxyShutdown(ProxyShutdownEvent event) {
         closed = true;
+        if (joinQueueTickTask != null) {
+            joinQueueTickTask.cancel();
+            joinQueueTickTask = null;
+        }
+        if (joinQueueService != null) {
+            joinQueueService.clear();
+            joinQueueService = null;
+        }
+        if (sessionTracker != null) {
+            sessionTracker.clear();
+            sessionTracker = null;
+        }
+        broadcastDispatcher = null;
         if (fleetService != null) {
             fleetService.stop();
             fleetService = null;
@@ -152,6 +214,71 @@ public final class AeroVelocityPlugin {
 
     FleetNotifyService notifyService() {
         return notifyService;
+    }
+
+    PlayerSessionTracker sessionTracker() {
+        return sessionTracker;
+    }
+
+    VelocityBroadcastDispatcher broadcastDispatcher() {
+        return broadcastDispatcher;
+    }
+
+    JoinQueueService joinQueueService() {
+        return joinQueueService;
+    }
+
+    private final class VelocityJoinQueueBridge implements JoinQueueService.Bridge {
+        private final LegacyComponentSerializer legacy = LegacyComponentSerializer.legacySection();
+
+        @Override
+        public boolean isPlayerOnline(UUID playerId) {
+            return proxy.getPlayer(playerId).isPresent();
+        }
+
+        @Override
+        public boolean transferPlayer(UUID playerId, String serverName) {
+            Optional<Player> player = proxy.getPlayer(playerId);
+            if (player.isEmpty()) {
+                return false;
+            }
+            Optional<RegisteredServer> target = proxy.getServer(serverName);
+            if (target.isEmpty()) {
+                target = proxy.getServer(BackendRegistryService.sanitizeName(serverName));
+            }
+            if (target.isEmpty()) {
+                return false;
+            }
+            player.get().createConnectionRequest(target.get()).fireAndForget();
+            return true;
+        }
+
+        @Override
+        public void sendActionBar(UUID playerId, String text) {
+            proxy.getPlayer(playerId).ifPresent(
+                    p -> p.sendActionBar(Component.text(text, NamedTextColor.YELLOW)));
+        }
+
+        @Override
+        public void sendChat(UUID playerId, String legacyText) {
+            proxy.getPlayer(playerId).ifPresent(p -> p.sendMessage(legacy.deserialize(legacyText)));
+        }
+
+        @Override
+        public List<ConnectionTactics.Candidate> joinableCandidatesForGroup(
+                String groupKey,
+                Map<String, Integer> virtualAdded
+        ) {
+            BackendRegistryService reg = registryService;
+            if (reg == null) {
+                return Collections.emptyList();
+            }
+            VelocityFleetService fleet = fleetService;
+            List<FleetGroupSnapshot> groups = fleet == null
+                    ? Collections.emptyList()
+                    : fleet.cache().listGroups();
+            return reg.joinableCandidatesForGroup(groupKey, virtualAdded, groups);
+        }
     }
 
     private void deliverNotify(java.util.UUID playerId, String legacyLine) {

@@ -126,7 +126,9 @@ public final class AeroIdentity {
         String tok = token == null ? "" : token.trim();
         AeroConfig.ApiWhitelistConfig baseWhitelist =
                 base == null ? AeroConfig.ApiWhitelistConfig.disabled() : base.apiWhitelist();
-        return new AeroConfig(url, id, tok, panelInsecureSsl, mergedControl, baseWhitelist);
+        AeroConfig.JoinQueueConfig baseJoinQueue =
+                base == null ? AeroConfig.JoinQueueConfig.defaults() : base.joinQueue();
+        return new AeroConfig(url, id, tok, panelInsecureSsl, mergedControl, baseWhitelist, baseJoinQueue);
     }
 
     public String panelUrl() {

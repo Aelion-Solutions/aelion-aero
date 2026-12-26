@@ -1,0 +1,273 @@
+package com.aelion.aero.common.control;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.aelion.aero.common.config.AeroConfig;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.Test;
+
+class JoinQueueServiceTest {
+
+    @Test
+    void fifoDequeueAndEvenDistributionWhenBackendsArrive() {
+        AtomicLong clock = new AtomicLong(1_000_000L);
+        FakeBridge bridge = new FakeBridge();
+        AeroConfig.JoinQueueConfig cfg = new AeroConfig.JoinQueueConfig(true, 45, 200, 1500L);
+        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L));
+
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        UUID p3 = UUID.randomUUID();
+        UUID p4 = UUID.randomUUID();
+        bridge.online.addAll(Arrays.asList(p1, p2, p3, p4));
+
+        // 0 joinable servers -> all 4 players enqueue FIFO
+        JoinQueueService.EnqueueResult r1 = queue.enqueue(p1, "skywars");
+        JoinQueueService.EnqueueResult r2 = queue.enqueue(p2, "skywars");
+        JoinQueueService.EnqueueResult r3 = queue.enqueue(p3, "skywars");
+        JoinQueueService.EnqueueResult r4 = queue.enqueue(p4, "skywars");
+
+        assertEquals(JoinQueueService.EnqueueStatus.QUEUED, r1.status());
+        assertEquals(1, r1.position());
+        assertEquals(2, r2.position());
+        assertEquals(3, r3.position());
+        assertEquals(4, r4.position());
+        assertEquals(4, queue.totalQueued());
+        assertEquals(1, queue.activeGroupCount());
+
+        // Initial action bar sent with exact format
+        assertTrue(bridge.actionBars.get(p1).contains("Queued for skywars (#1) — waiting for server..."));
+
+        // Two newly joinable backends arrive with capacity 2 each (balance distribution):
+        // p1 -> sky-1, p2 -> sky-2, p3 -> sky-1 (capacity 2 reached? let's test capacity 1 + 2 = 3!)
+        bridge.serversByGroup.put("skywars", Arrays.asList(
+                new ServerSpec("sky-1", "skywars", "balance", 0, 1, true),
+                new ServerSpec("sky-2", "skywars", "balance", 0, 2, true)));
+
+        int moved = queue.onBackendsUpdated();
+        assertEquals(3, moved);
+        assertEquals(3, bridge.transfers.size());
+        // Strict FIFO order: p1, p2, p3 transferred; p4 still waiting at #1
+        assertEquals(p1, bridge.transfers.get(0).playerId);
+        assertEquals(p2, bridge.transfers.get(1).playerId);
+        assertEquals(p3, bridge.transfers.get(2).playerId);
+        // Balanced spread: sky-1 got 1 (full), sky-2 got 2 (full)
+        long onSky1 = bridge.transfers.stream().filter(t -> "sky-1".equals(t.server)).count();
+        long onSky2 = bridge.transfers.stream().filter(t -> "sky-2".equals(t.server)).count();
+        assertEquals(1, onSky1);
+        assertEquals(2, onSky2);
+
+        // p4 remains queued at position #1
+        assertEquals(1, queue.totalQueued());
+        JoinQueueService.QueuePosition pos4 = queue.positionOf(p4);
+        assertNotNull(pos4);
+        assertEquals(1, pos4.position());
+
+        // Another server arrives -> p4 dequeued and empty group map pruned
+        bridge.serversByGroup.put("skywars", Collections.singletonList(
+                new ServerSpec("sky-3", "skywars", "balance", 0, 10, true)));
+        assertEquals(1, queue.onBackendsUpdated());
+        assertEquals(p4, bridge.transfers.get(3).playerId);
+        assertEquals("sky-3", bridge.transfers.get(3).server);
+        assertEquals(0, queue.totalQueued());
+        assertEquals(0, queue.activeGroupCount());
+    }
+
+    @Test
+    void timeoutExpiresPlayersAndNotifiesWithZeroLeaks() {
+        AtomicLong clock = new AtomicLong(10_000L);
+        FakeBridge bridge = new FakeBridge();
+        AeroConfig.JoinQueueConfig cfg = new AeroConfig.JoinQueueConfig(true, 10, 200, 1500L);
+        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L));
+
+        UUID p1 = UUID.randomUUID();
+        bridge.online.add(p1);
+        queue.enqueue(p1, "bedwars");
+        assertEquals(1, bridge.actionBars.get(p1).size());
+
+        // Before actionbar interval -> no duplicate bar
+        clock.addAndGet(1000L);
+        queue.tick();
+        assertEquals(1, bridge.actionBars.get(p1).size());
+
+        // After actionbar interval -> periodic bar sent
+        clock.addAndGet(600L);
+        queue.tick();
+        assertEquals(2, bridge.actionBars.get(p1).size());
+        assertEquals("Queued for bedwars (#1) — waiting for server...", bridge.actionBars.get(p1).get(1));
+
+        // After maxWaitSeconds (10s total) -> expired, removed, chat notice sent, zero leaks
+        clock.addAndGet(9_000L);
+        queue.tick();
+        assertFalse(queue.isQueued(p1));
+        assertEquals(0, queue.totalQueued());
+        assertEquals(0, queue.activeGroupCount());
+        assertTrue(bridge.chats.get(p1).stream().anyMatch(m -> m.contains("timed out")));
+    }
+
+    @Test
+    void disconnectServerSwitchAndLeaveCommandCleanUpWithoutLeaks() {
+        AtomicLong clock = new AtomicLong(50_000L);
+        FakeBridge bridge = new FakeBridge();
+        AeroConfig.JoinQueueConfig cfg = new AeroConfig.JoinQueueConfig(true, 45, 200, 1500L);
+        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L));
+
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        UUID p3 = UUID.randomUUID();
+        bridge.online.addAll(Arrays.asList(p1, p2, p3));
+
+        queue.enqueue(p1, "uhc");
+        queue.enqueue(p2, "uhc");
+        queue.enqueue(p3, "uhc");
+        assertEquals(3, queue.queuedCountForGroup("uhc"));
+
+        // Disconnect p1 silently
+        assertEquals("uhc", queue.removePlayer(p1, JoinQueueService.RemovalReason.DISCONNECT));
+        assertFalse(queue.isQueued(p1));
+        assertEquals(1, queue.positionOf(p2).position());
+        assertEquals(2, queue.positionOf(p3).position());
+
+        // Manual server switch removes p2 and notifies
+        assertEquals("uhc", queue.removePlayer(p2, JoinQueueService.RemovalReason.SERVER_SWITCH));
+        assertFalse(queue.isQueued(p2));
+        assertTrue(bridge.chats.get(p2).stream().anyMatch(m -> m.contains("Removed from queue")));
+
+        // /ae queue leave removes p3 and prunes empty group bucket
+        assertEquals("uhc", queue.removePlayer(p3, JoinQueueService.RemovalReason.LEAVE_COMMAND));
+        assertNull(queue.removePlayer(p3, JoinQueueService.RemovalReason.LEAVE_COMMAND));
+        assertEquals(0, queue.totalQueued());
+        assertEquals(0, queue.activeGroupCount());
+    }
+
+    @Test
+    void enforcesMaxQueueSizeCapAndDisabledSettingAndGroupMove() {
+        AtomicLong clock = new AtomicLong(1_000L);
+        FakeBridge bridge = new FakeBridge();
+        AeroConfig.JoinQueueConfig capped = new AeroConfig.JoinQueueConfig(true, 45, 2, 1500L);
+        JoinQueueService queue = new JoinQueueService(() -> capped, bridge, clock::get, new Random(1L));
+
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        UUID p3 = UUID.randomUUID();
+        bridge.online.addAll(Arrays.asList(p1, p2, p3));
+
+        assertEquals(JoinQueueService.EnqueueStatus.QUEUED, queue.enqueue(p1, "g1").status());
+        // Re-enqueue same group keeps position #1
+        JoinQueueService.EnqueueResult dup = queue.enqueue(p1, "G1");
+        assertEquals(JoinQueueService.EnqueueStatus.ALREADY_QUEUED, dup.status());
+        assertEquals(1, dup.position());
+
+        assertEquals(JoinQueueService.EnqueueStatus.QUEUED, queue.enqueue(p2, "g1").status());
+
+        // 3rd player rejected by maxQueueSize=2
+        JoinQueueService.EnqueueResult full = queue.enqueue(p3, "g2");
+        assertEquals(JoinQueueService.EnqueueStatus.QUEUE_FULL, full.status());
+        assertEquals(2, full.maxQueueSize());
+        assertFalse(queue.isQueued(p3));
+
+        // Moving p1 to g2 removes them from g1 cleanly without leaking g1 or duplicating p1
+        assertEquals(JoinQueueService.EnqueueStatus.QUEUED, queue.enqueue(p1, "g2").status());
+        assertEquals(1, queue.queuedCountForGroup("g1"));
+        assertEquals(1, queue.queuedCountForGroup("g2"));
+        assertEquals(2, queue.totalQueued());
+
+        // Disabled config rejects enqueue
+        AeroConfig.JoinQueueConfig disabled = new AeroConfig.JoinQueueConfig(false, 45, 200, 1500L);
+        JoinQueueService disabledQueue = new JoinQueueService(() -> disabled, bridge, clock::get, new Random(1L));
+        assertEquals(JoinQueueService.EnqueueStatus.DISABLED, disabledQueue.enqueue(p3, "g1").status());
+    }
+
+    private static final class ServerSpec {
+        final String name;
+        final String group;
+        final String dist;
+        final int current;
+        final int max;
+        final boolean joinable;
+
+        ServerSpec(String name, String group, String dist, int current, int max, boolean joinable) {
+            this.name = name;
+            this.group = group;
+            this.dist = dist;
+            this.current = current;
+            this.max = max;
+            this.joinable = joinable;
+        }
+    }
+
+    private static final class TransferRecord {
+        final UUID playerId;
+        final String server;
+
+        TransferRecord(UUID playerId, String server) {
+            this.playerId = playerId;
+            this.server = server;
+        }
+    }
+
+    private static final class FakeBridge implements JoinQueueService.Bridge {
+        final Set<UUID> online = new HashSet<UUID>();
+        final Map<String, List<ServerSpec>> serversByGroup = new HashMap<String, List<ServerSpec>>();
+        final List<TransferRecord> transfers = new ArrayList<TransferRecord>();
+        final Map<UUID, List<String>> actionBars = new HashMap<UUID, List<String>>();
+        final Map<UUID, List<String>> chats = new HashMap<UUID, List<String>>();
+
+        @Override
+        public boolean isPlayerOnline(UUID playerId) {
+            return online.contains(playerId);
+        }
+
+        @Override
+        public boolean transferPlayer(UUID playerId, String serverName) {
+            transfers.add(new TransferRecord(playerId, serverName));
+            return true;
+        }
+
+        @Override
+        public void sendActionBar(UUID playerId, String text) {
+            actionBars.computeIfAbsent(playerId, k -> new ArrayList<String>()).add(text);
+        }
+
+        @Override
+        public void sendChat(UUID playerId, String legacyText) {
+            chats.computeIfAbsent(playerId, k -> new ArrayList<String>()).add(legacyText);
+        }
+
+        @Override
+        public List<ConnectionTactics.Candidate> joinableCandidatesForGroup(
+                String groupKey,
+                Map<String, Integer> virtualAdded
+        ) {
+            List<ServerSpec> specs = serversByGroup.get(groupKey.toLowerCase());
+            if (specs == null) {
+                return Collections.emptyList();
+            }
+            List<ConnectionTactics.Candidate> out = new ArrayList<ConnectionTactics.Candidate>();
+            for (ServerSpec s : specs) {
+                int extra = virtualAdded.getOrDefault(s.name.toLowerCase(), 0);
+                int effective = s.current + extra;
+                boolean canJoin = s.joinable && effective < s.max;
+                if (canJoin) {
+                    out.add(new ConnectionTactics.Candidate(
+                            s.name, s.group, s.dist, effective, s.max, true, true, ProxyBackendRole.BACKEND));
+                }
+            }
+            return out;
+        }
+    }
+}

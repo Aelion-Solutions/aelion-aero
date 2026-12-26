@@ -1,9 +1,12 @@
 package com.aelion.aero.bungee;
 
+import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.common.ControlApi;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.control.ControlBroadcastResponse;
 import com.aelion.aero.common.control.ControlDrainRequest;
 import com.aelion.aero.common.control.ControlDrainResponse;
 import com.aelion.aero.common.control.ControlFleetNotifyRequest;
@@ -17,6 +20,8 @@ import com.aelion.aero.common.control.ControlPlayersResponse;
 import com.aelion.aero.common.control.ControlShutdownResponse;
 import com.aelion.aero.common.control.ControlTransferRequest;
 import com.aelion.aero.common.control.ControlTransferResolver;
+import com.aelion.aero.common.control.JoinQueueService;
+import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.json.AeroJson;
@@ -223,6 +228,17 @@ final class ControlHttpServer {
                 return;
             }
             handleFleetNotify(exchange);
+        });
+
+        created.createContext(ControlApi.BROADCAST_PATH, exchange -> {
+            if (!authorize(exchange, expectedToken)) {
+                return;
+            }
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendError(exchange, 405, "method not allowed");
+                return;
+            }
+            handleBroadcast(exchange);
         });
 
         created.setExecutor(pool);
@@ -454,13 +470,59 @@ final class ControlHttpServer {
     }
 
     private void handleListPlayers(HttpExchange exchange) throws IOException {
-        List<ControlPlayerEntry> entries = new ArrayList<>();
-        for (ProxiedPlayer player : proxy.getPlayers()) {
+        Collection<ProxiedPlayer> allPlayers = proxy.getPlayers();
+        List<ControlPlayerEntry> entries = new ArrayList<>(allPlayers.size());
+        Set<UUID> onlineIds = new HashSet<>(allPlayers.size());
+        PlayerSessionTracker sessions = plugin.sessionTracker();
+        for (ProxiedPlayer player : allPlayers) {
+            UUID id = player.getUniqueId();
+            onlineIds.add(id);
+            long pingMs = player.getPing();
+            int protocolVersion = player.getPendingConnection() != null
+                    ? player.getPendingConnection().getVersion()
+                    : -1;
+            long connectedAt = sessions == null ? 0L : sessions.ensureConnected(id);
             entries.add(new ControlPlayerEntry(
-                    player.getUniqueId().toString(),
-                    player.getName()));
+                    id.toString(),
+                    player.getName(),
+                    pingMs,
+                    protocolVersion,
+                    connectedAt));
+        }
+        if (sessions != null && sessions.size() > onlineIds.size()) {
+            sessions.pruneExcept(onlineIds);
         }
         sendJson(exchange, 200, ControlPlayersResponse.of(entries));
+    }
+
+    private void handleBroadcast(HttpExchange exchange) throws IOException {
+        ControlBroadcastRequest req;
+        try {
+            byte[] body = readBody(exchange);
+            req = AeroJson.mapper().readValue(body, ControlBroadcastRequest.class);
+        } catch (ControlHttpUtil.PayloadTooLargeException e) {
+            sendError(exchange, 413, "payload too large");
+            return;
+        } catch (Exception e) {
+            sendError(exchange, 400, "invalid broadcast payload");
+            return;
+        }
+        if (req == null) {
+            sendError(exchange, 400, "broadcast payload is required");
+            return;
+        }
+        String validationError = req.validate();
+        if (validationError != null) {
+            sendError(exchange, 400, validationError);
+            return;
+        }
+        BungeeBroadcastDispatcher dispatcher = plugin.broadcastDispatcher();
+        if (dispatcher == null) {
+            sendError(exchange, 503, "broadcast dispatcher unavailable");
+            return;
+        }
+        ControlBroadcastResponse resp = dispatcher.dispatch(req);
+        sendJson(exchange, 200, resp);
     }
 
     private void handleKick(HttpExchange exchange) throws IOException {
@@ -514,12 +576,17 @@ final class ControlHttpServer {
             return;
         }
         String groupKey = Strings.isNotBlank(req.getGroupId()) ? req.getGroupId() : req.getGroupName();
-        if (Strings.isBlank(req.getProxyServerName())
+        boolean groupOnlyTransfer = Strings.isBlank(req.getProxyServerName())
                 && Strings.isBlank(req.getServerId())
                 && Strings.isBlank(req.getServerName())
-                && Strings.isNotBlank(groupKey)) {
-            Optional<ServerInfo> cachedGroupTarget = registryService.resolveGroupTarget(
-                    groupKey, Collections.emptySet(), Collections.emptyMap());
+                && Strings.isNotBlank(groupKey);
+        BungeeFleetService fleet = plugin.bungeeFleetService();
+        List<FleetGroupSnapshot> fleetGroups = fleet == null
+                ? Collections.emptyList()
+                : fleet.cache().listGroups();
+        if (groupOnlyTransfer) {
+            Optional<ServerInfo> cachedGroupTarget = registryService.resolveJoinableGroupTarget(
+                    groupKey, Collections.emptySet(), Collections.emptyMap(), fleetGroups);
             if (cachedGroupTarget.isPresent()) {
                 player.connect(cachedGroupTarget.get());
                 sendJson(exchange, 200, ControlPlayerActionResponse.ok());
@@ -535,21 +602,43 @@ final class ControlHttpServer {
         ControlTransferResolver.Result resolved = ControlTransferResolver.resolve(
                 req,
                 plugin.aeroConfig(),
-                Collections.emptyList(),
-                Collections.emptyList(),
+                fleet == null ? Collections.emptyList() : fleet.cache().listServers(),
+                fleetGroups,
                 registryNames,
                 plugin.panelClient());
-        if (!resolved.isOk()) {
-            sendError(exchange, 400, resolved.error());
-            return;
+        if (resolved.isOk()) {
+            ServerInfo target = proxy.getServerInfo(resolved.proxyServerName());
+            if (target != null) {
+                player.connect(target);
+                sendJson(exchange, 200, ControlPlayerActionResponse.ok());
+                return;
+            }
+            if (!groupOnlyTransfer) {
+                sendError(exchange, 400, "backend not registered: " + resolved.proxyServerName());
+                return;
+            }
         }
-        ServerInfo target = proxy.getServerInfo(resolved.proxyServerName());
-        if (target == null) {
-            sendError(exchange, 400, "backend not registered: " + resolved.proxyServerName());
-            return;
+        if (groupOnlyTransfer) {
+            JoinQueueService queue = plugin.joinQueueService();
+            if (queue != null && queue.isEnabled()) {
+                JoinQueueService.EnqueueResult queued = queue.enqueue(uuid, groupKey);
+                if (queued.status() == JoinQueueService.EnqueueStatus.TRANSFERRED_IMMEDIATELY) {
+                    sendJson(exchange, 200, ControlPlayerActionResponse.ok());
+                    return;
+                }
+                if (queued.isQueued()) {
+                    sendJson(exchange, 200, ControlPlayerActionResponse.queued(queued.group(), queued.position()));
+                    return;
+                }
+                if (queued.status() == JoinQueueService.EnqueueStatus.QUEUE_FULL) {
+                    sendError(exchange, 429, "join queue full (max " + queued.maxQueueSize() + ")");
+                    return;
+                }
+            }
         }
-        player.connect(target);
-        sendJson(exchange, 200, ControlPlayerActionResponse.ok());
+        sendError(exchange, 400, resolved.isOk()
+                ? "backend not registered: " + resolved.proxyServerName()
+                : resolved.error());
     }
 
     private void handleFleetNotify(HttpExchange exchange) throws IOException {
