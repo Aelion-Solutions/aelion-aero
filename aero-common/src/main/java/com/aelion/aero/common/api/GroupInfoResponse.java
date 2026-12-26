@@ -89,6 +89,7 @@ public final class GroupInfoResponse {
         private int currentPlayers;
         private int maxPlayers;
         private boolean joinable;
+        private Boolean draining;
         private String motd;
 
         public String getId() {
@@ -145,6 +146,14 @@ public final class GroupInfoResponse {
 
         public void setJoinable(boolean joinable) {
             this.joinable = joinable;
+        }
+
+        public boolean isDraining() {
+            return Boolean.TRUE.equals(draining);
+        }
+
+        public void setDraining(Boolean draining) {
+            this.draining = draining;
         }
 
         public String getMotd() {

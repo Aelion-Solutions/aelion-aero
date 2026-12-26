@@ -2,10 +2,10 @@ package com.aelion.aero.common.security;
 
 import com.aelion.aero.common.config.AeroConfig.ApiWhitelistConfig;
 import java.lang.reflect.Method;
-import java.util.List;
+import java.util.Iterator;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -20,6 +20,7 @@ import java.util.function.Supplier;
 public final class ApiWhitelistGuard {
 
     private static final long WARN_COOLDOWN_MS = 60_000L;
+    private static final int MAX_WARN_ENTRIES = 1024;
     private static final StackWalkerBridge STACK_WALKER = StackWalkerBridge.tryCreate();
 
     private final Supplier<ApiWhitelistConfig> configSupplier;
@@ -100,28 +101,66 @@ public final class ApiWhitelistGuard {
         long now = System.currentTimeMillis();
         Long prev = lastWarningAt.get(key);
         if (prev == null || (now - prev) >= WARN_COOLDOWN_MS) {
-            lastWarningAt.put(key, now);
+            if (lastWarningAt.size() >= MAX_WARN_ENTRIES) {
+                pruneExpiredWarnings(now);
+            }
+            if (lastWarningAt.size() < MAX_WARN_ENTRIES || lastWarningAt.containsKey(key)) {
+                lastWarningAt.put(key, now);
+            }
             logger.accept(message, null);
+        }
+    }
+
+    private void pruneExpiredWarnings(long now) {
+        Iterator<Map.Entry<String, Long>> it = lastWarningAt.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Long> entry = it.next();
+            Long ts = entry.getValue();
+            if (ts == null || (now - ts) >= WARN_COOLDOWN_MS) {
+                it.remove();
+            }
+        }
+        if (lastWarningAt.size() >= MAX_WARN_ENTRIES) {
+            lastWarningAt.clear();
         }
     }
 
     private CallerInfo resolveCaller() {
         if (STACK_WALKER != null) {
-            Class<?> found = STACK_WALKER.findExternalCaller();
-            if (found != null) {
-                return new CallerInfo(found, found.getName(), false);
+            StackWalkerBridge.WalkResult walk = STACK_WALKER.findFirstCaller();
+            if (!walk.failed) {
+                if (walk.callerClass == null || isInternalAeroClass(walk.callerClass.getName())) {
+                    return new CallerInfo(walk.callerClass,
+                            walk.callerClass == null ? null : walk.callerClass.getName(), true);
+                }
+                return new CallerInfo(walk.callerClass, walk.callerClass.getName(), false);
+            }
+            // Reflective StackWalker failure: fall back to Throwable stack trace instead of failing open.
+        }
+        return resolveCallerFromThrowable();
+    }
+
+    private CallerInfo resolveCallerFromThrowable() {
+        try {
+            StackTraceElement[] trace = new Throwable().getStackTrace();
+            if (trace == null || trace.length == 0) {
+                // Fail-closed when stack trace is unavailable.
+                return new CallerInfo(null, null, false);
+            }
+            for (StackTraceElement frame : trace) {
+                String name = frame.getClassName();
+                if (!shouldSkipPlumbingFrame(name)) {
+                    if (isInternalAeroClass(name)) {
+                        return new CallerInfo(null, name, true);
+                    }
+                    Class<?> resolved = tryLoadClass(name);
+                    return new CallerInfo(resolved, name, false);
+                }
             }
             return new CallerInfo(null, null, true);
+        } catch (Throwable ignored) {
+            return new CallerInfo(null, null, false);
         }
-        StackTraceElement[] trace = new Throwable().getStackTrace();
-        for (StackTraceElement frame : trace) {
-            String name = frame.getClassName();
-            if (!shouldSkipFrame(name)) {
-                Class<?> resolved = tryLoadClass(name);
-                return new CallerInfo(resolved, name, false);
-            }
-        }
-        return new CallerInfo(null, null, true);
     }
 
     private static Class<?> tryLoadClass(String name) {
@@ -132,11 +171,14 @@ public final class ApiWhitelistGuard {
         }
     }
 
-    static boolean shouldSkipFrame(String className) {
+    static boolean shouldSkipPlumbingFrame(String className) {
         if (className == null || className.isEmpty()) {
             return true;
         }
-        return isInternalAeroClass(className)
+        return className.equals(ApiWhitelistGuard.class.getName())
+                || className.startsWith(ApiWhitelistGuard.class.getName() + "$")
+                || className.equals("com.aelion.aero.bukkit.BukkitFleetService")
+                || className.startsWith("com.aelion.aero.bukkit.BukkitFleetService$")
                 || className.startsWith("java.")
                 || className.startsWith("javax.")
                 || className.startsWith("jdk.")
@@ -146,8 +188,16 @@ public final class ApiWhitelistGuard {
                 || className.startsWith("io.papermc.")
                 || className.startsWith("com.destroystokyo.paper.")
                 || className.startsWith("net.minecraft.")
+                || className.startsWith("com.mojang.")
                 || className.startsWith("com.velocitypowered.")
                 || className.startsWith("net.md_5.bungee.");
+    }
+
+    static boolean shouldSkipFrame(String className) {
+        if (className == null || className.isEmpty()) {
+            return true;
+        }
+        return isInternalAeroClass(className) || shouldSkipPlumbingFrame(className);
     }
 
     static boolean isInternalAeroClass(String className) {
@@ -174,14 +224,18 @@ public final class ApiWhitelistGuard {
 
     /**
      * Reflective bridge to {@code java.lang.StackWalker} so Java 8 compilation succeeds cleanly.
+     * Looks up {@code getDeclaringClass()} on the public {@code StackWalker$StackFrame} interface
+     * rather than the package-private runtime implementation class (JPMS-safe on Java 9-25+).
      */
     private static final class StackWalkerBridge {
         private final Object walker;
         private final Method walkMethod;
+        private final Method getDeclaringClassMethod;
 
-        private StackWalkerBridge(Object walker, Method walkMethod) {
+        private StackWalkerBridge(Object walker, Method walkMethod, Method getDeclaringClassMethod) {
             this.walker = walker;
             this.walkMethod = walkMethod;
+            this.getDeclaringClassMethod = getDeclaringClassMethod;
         }
 
         @SuppressWarnings({"unchecked", "rawtypes"})
@@ -189,37 +243,57 @@ public final class ApiWhitelistGuard {
             try {
                 Class<?> swClass = Class.forName("java.lang.StackWalker");
                 Class<?> optionClass = Class.forName("java.lang.StackWalker$Option");
+                Class<?> frameInterface = Class.forName("java.lang.StackWalker$StackFrame");
                 Object retain = Enum.valueOf((Class<Enum>) optionClass, "RETAIN_CLASS_REFERENCE");
                 Object instance = swClass.getMethod("getInstance", optionClass).invoke(null, retain);
                 Method walk = swClass.getMethod("walk", Function.class);
-                return new StackWalkerBridge(instance, walk);
+                Method getDeclaringClass = frameInterface.getMethod("getDeclaringClass");
+                return new StackWalkerBridge(instance, walk, getDeclaringClass);
             } catch (Throwable ignored) {
                 return null;
             }
         }
 
-        Class<?> findExternalCaller() {
+        WalkResult findFirstCaller() {
+            final AtomicBoolean failed = new AtomicBoolean(false);
             try {
-                Function<java.util.stream.Stream<?>, Class<?>> fn = stream -> {
-                    final Method[] getDeclaringClass = new Method[1];
-                    return stream
-                            .map(frame -> {
-                                try {
-                                    if (getDeclaringClass[0] == null) {
-                                        getDeclaringClass[0] = frame.getClass().getMethod("getDeclaringClass");
-                                    }
-                                    return (Class<?>) getDeclaringClass[0].invoke(frame);
-                                } catch (Throwable ignored) {
-                                    return null;
-                                }
-                            })
-                            .filter(cls -> cls != null && !shouldSkipFrame(cls.getName()))
-                            .findFirst()
-                            .orElse(null);
-                };
-                return (Class<?>) walkMethod.invoke(walker, fn);
+                Function<java.util.stream.Stream<?>, Class<?>> fn = stream -> stream
+                        .map(frame -> {
+                            try {
+                                return (Class<?>) getDeclaringClassMethod.invoke(frame);
+                            } catch (Throwable t) {
+                                failed.set(true);
+                                throw new IllegalStateException("StackFrame reflection failed", t);
+                            }
+                        })
+                        .filter(cls -> cls != null && !shouldSkipPlumbingFrame(cls.getName()))
+                        .findFirst()
+                        .orElse(null);
+                Class<?> found = (Class<?>) walkMethod.invoke(walker, fn);
+                if (failed.get()) {
+                    return WalkResult.failed();
+                }
+                return WalkResult.ok(found);
             } catch (Throwable ignored) {
-                return null;
+                return WalkResult.failed();
+            }
+        }
+
+        static final class WalkResult {
+            final Class<?> callerClass;
+            final boolean failed;
+
+            private WalkResult(Class<?> callerClass, boolean failed) {
+                this.callerClass = callerClass;
+                this.failed = failed;
+            }
+
+            static WalkResult ok(Class<?> callerClass) {
+                return new WalkResult(callerClass, false);
+            }
+
+            static WalkResult failed() {
+                return new WalkResult(null, true);
             }
         }
     }

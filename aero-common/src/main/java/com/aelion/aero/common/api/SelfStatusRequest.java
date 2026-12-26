@@ -1,13 +1,22 @@
 package com.aelion.aero.common.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 /**
  * Body for {@code POST /api/aero/v1/self/status}.
  */
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public final class SelfStatusRequest {
 
     private String motd;
     private Integer currentPlayers;
     private Integer maxPlayers;
+    private double[] tps;
+    private Double mspt;
+    private Boolean draining;
+    private Boolean joinable;
+    private Long heapUsedMb;
+    private Long heapMaxMb;
 
     public SelfStatusRequest() {
     }
@@ -40,5 +49,53 @@ public final class SelfStatusRequest {
 
     public void setMaxPlayers(Integer maxPlayers) {
         this.maxPlayers = maxPlayers;
+    }
+
+    public double[] getTps() {
+        return tps;
+    }
+
+    public void setTps(double[] tps) {
+        this.tps = tps;
+    }
+
+    public Double getMspt() {
+        return mspt;
+    }
+
+    public void setMspt(Double mspt) {
+        this.mspt = mspt;
+    }
+
+    public Boolean getDraining() {
+        return draining;
+    }
+
+    public void setDraining(Boolean draining) {
+        this.draining = draining;
+    }
+
+    public Boolean getJoinable() {
+        return joinable;
+    }
+
+    public void setJoinable(Boolean joinable) {
+        this.joinable = joinable;
+    }
+
+    public Long getHeapUsedMb() {
+        return heapUsedMb;
+    }
+
+    public void setHeapUsedMb(Long heapUsedMb) {
+        this.heapUsedMb = heapUsedMb;
+    }
+
+    public Long getHeapMaxMb() {
+        return heapMaxMb;
+    }
+
+    public void setHeapMaxMb(Long heapMaxMb) {
+        this.heapMaxMb = heapMaxMb;
     }
 }

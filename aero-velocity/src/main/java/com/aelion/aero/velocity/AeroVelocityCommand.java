@@ -155,6 +155,16 @@ final class AeroVelocityCommand implements SimpleCommand {
             if (!player.isPresent()) {
                 return false;
             }
+            BackendRegistryService registry = plugin.registryService();
+            // Fast path: resolve by cached registry group metadata without hitting Panel HTTP.
+            if (Strings.isNotBlank(groupKey) && registry != null) {
+                Optional<RegisteredServer> cachedGroupTarget = registry.resolveGroupTarget(
+                        groupKey, Collections.emptySet(), Collections.emptyMap());
+                if (cachedGroupTarget.isPresent()) {
+                    player.get().createConnectionRequest(cachedGroupTarget.get()).fireAndForget();
+                    return true;
+                }
+            }
             ControlTransferRequest req = new ControlTransferRequest();
             req.setUuid(player.get().getUniqueId().toString());
             if (Strings.isNotBlank(serverKey)) {
@@ -166,7 +176,6 @@ final class AeroVelocityCommand implements SimpleCommand {
                 req.setGroupName(groupKey);
             }
             List<String> registryNames = new ArrayList<>();
-            BackendRegistryService registry = plugin.registryService();
             if (registry != null) {
                 for (BackendEntry entry : registry.snapshot().getBackends()) {
                     if (entry != null && Strings.isNotBlank(entry.getName())) {

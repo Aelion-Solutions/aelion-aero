@@ -14,6 +14,7 @@ import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.command.CommandSender;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -31,7 +32,9 @@ public final class AeroPaperPlugin extends JavaPlugin {
     @Override
     public void onEnable() {
         bootstrap = new BukkitAeroBootstrap(this);
-        bootstrap.enableFleetOnly();
+        if (!bootstrap.enableFleetOnly()) {
+            return;
+        }
         registerCommands();
     }
 
@@ -225,7 +228,34 @@ public final class AeroPaperPlugin extends JavaPlugin {
             if (fleet == null || playerName == null || playerName.isBlank()) {
                 return false;
             }
-            org.bukkit.entity.Player player = getServer().getPlayerExact(playerName.trim());
+            String trimmedName = playerName.trim();
+            if (getServer().isPrimaryThread()) {
+                return transferOnPrimaryThread(fleet, trimmedName, serverKey, groupKey);
+            }
+            if (!isEnabled()) {
+                return false;
+            }
+            try {
+                return Boolean.TRUE.equals(
+                        getServer().getScheduler()
+                                .callSyncMethod(AeroPaperPlugin.this,
+                                        () -> transferOnPrimaryThread(fleet, trimmedName, serverKey, groupKey))
+                                .get(5L, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        private boolean transferOnPrimaryThread(
+                AeroFleetService fleet,
+                String playerName,
+                String serverKey,
+                String groupKey
+        ) {
+            org.bukkit.entity.Player player = getServer().getPlayerExact(playerName);
             if (player == null || !player.isOnline()) {
                 return false;
             }

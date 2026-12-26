@@ -9,6 +9,7 @@ import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.util.Strings;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.bukkit.Bukkit;
@@ -168,7 +169,28 @@ public final class BukkitAeroCommandExecutor implements CommandExecutor, TabComp
             if (fleetService == null || Strings.isBlank(playerName)) {
                 return false;
             }
-            Player player = Bukkit.getPlayerExact(playerName.trim());
+            final String trimmedName = playerName.trim();
+            if (Bukkit.isPrimaryThread()) {
+                return transferOnPrimaryThread(trimmedName, serverKey, groupKey);
+            }
+            if (!plugin.isEnabled()) {
+                return false;
+            }
+            try {
+                return Boolean.TRUE.equals(
+                        plugin.getServer().getScheduler()
+                                .callSyncMethod(plugin, () -> transferOnPrimaryThread(trimmedName, serverKey, groupKey))
+                                .get(5L, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        private boolean transferOnPrimaryThread(String playerName, String serverKey, String groupKey) {
+            Player player = Bukkit.getPlayerExact(playerName);
             if (player == null || !player.isOnline()) {
                 return false;
             }

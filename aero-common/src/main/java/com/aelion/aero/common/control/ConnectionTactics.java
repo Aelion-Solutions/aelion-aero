@@ -5,10 +5,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.ToIntFunction;
@@ -87,6 +89,10 @@ public final class ConnectionTactics {
         public ProxyBackendRole role() {
             return role;
         }
+
+        boolean isEffectivelyJoinable() {
+            return !hasJoinable || joinable;
+        }
     }
 
     /**
@@ -127,31 +133,80 @@ public final class ConnectionTactics {
         return pickInitialServer(candidates, excludeName, rr, ThreadLocalRandom.current());
     }
 
+    /**
+     * Pick the best lobby/try server name excluding all names in {@code excludeNames}.
+     */
+    public static String pickInitialServerExcluding(
+            List<Candidate> candidates,
+            Set<String> excludeNames,
+            RoundRobinState rr
+    ) {
+        return pickInitialServerExcluding(candidates, excludeNames, rr, ThreadLocalRandom.current());
+    }
+
     static String pickInitialServer(
             List<Candidate> candidates,
             String excludeName,
             RoundRobinState rr,
             Random random
     ) {
+        Set<String> excluded = Collections.emptySet();
+        String sanitized = sanitize(excludeName);
+        if (!sanitized.isEmpty()) {
+            excluded = Collections.singleton(sanitized);
+        }
+        return pickInitialServerExcluding(candidates, excluded, rr, random);
+    }
+
+    static String pickInitialServerExcluding(
+            List<Candidate> candidates,
+            Set<String> excludeNames,
+            RoundRobinState rr,
+            Random random
+    ) {
         if (candidates == null || candidates.isEmpty()) {
             return null;
         }
-        String exclude = sanitize(excludeName);
+        Set<String> excluded = normalizeExcludes(excludeNames);
 
-        List<Candidate> lobbies = filterRole(candidates, ProxyBackendRole.LOBBY, exclude);
-        String picked = pickAmongGrouped(lobbies, rr, random);
+        List<Candidate> lobbies = filterRole(candidates, ProxyBackendRole.LOBBY, excluded);
+        List<Candidate> tryRole = filterRole(candidates, ProxyBackendRole.TRY, excluded);
+
+        // Pass 1: truly joinable grouped lobbies (spilling across all lobby groups before overflow).
+        String picked = pickAmongGrouped(lobbies, rr, random, true);
         if (picked != null) {
             return picked;
         }
 
-        List<Candidate> tryRole = filterRole(candidates, ProxyBackendRole.TRY, exclude);
-        picked = pickAmongGrouped(tryRole, rr, random);
+        // Pass 2: truly joinable ungrouped lobbies.
+        picked = pickFirstJoinableUngrouped(lobbies);
         if (picked != null) {
             return picked;
         }
 
+        // Pass 3: truly joinable grouped TRY servers (spilling across all TRY groups).
+        picked = pickAmongGrouped(tryRole, rr, random, true);
+        if (picked != null) {
+            return picked;
+        }
+
+        // Pass 4: truly joinable ungrouped TRY servers.
+        picked = pickFirstJoinableUngrouped(tryRole);
+        if (picked != null) {
+            return picked;
+        }
+
+        // Pass 5 (overflow fallback): allow unjoinable grouped lobbies/TRY, then any lobby/TRY/backend.
+        picked = pickAmongGrouped(lobbies, rr, random, false);
+        if (picked != null) {
+            return picked;
+        }
         if (!lobbies.isEmpty()) {
             return lobbies.get(0).name();
+        }
+        picked = pickAmongGrouped(tryRole, rr, random, false);
+        if (picked != null) {
+            return picked;
         }
         if (!tryRole.isEmpty()) {
             return tryRole.get(0).name();
@@ -161,14 +216,37 @@ public final class ConnectionTactics {
                 continue;
             }
             String name = sanitize(c.name());
-            if (!name.isEmpty() && !name.equals(exclude)) {
+            if (!name.isEmpty() && !excluded.contains(name) && c.isEffectivelyJoinable()) {
+                return c.name();
+            }
+        }
+        for (Candidate c : candidates) {
+            if (c == null) {
+                continue;
+            }
+            String name = sanitize(c.name());
+            if (!name.isEmpty() && !excluded.contains(name)) {
                 return c.name();
             }
         }
         return null;
     }
 
-    private static String pickAmongGrouped(List<Candidate> roleCandidates, RoundRobinState rr, Random random) {
+    private static String pickFirstJoinableUngrouped(List<Candidate> roleCandidates) {
+        for (Candidate c : roleCandidates) {
+            if (Strings.isBlank(c.groupId()) && c.isEffectivelyJoinable()) {
+                return c.name();
+            }
+        }
+        return null;
+    }
+
+    private static String pickAmongGrouped(
+            List<Candidate> roleCandidates,
+            RoundRobinState rr,
+            Random random,
+            boolean joinableOnly
+    ) {
         if (roleCandidates.isEmpty()) {
             return null;
         }
@@ -189,20 +267,24 @@ public final class ConnectionTactics {
         }
         List<String> groupIds = new ArrayList<String>(byGroup.keySet());
         Collections.sort(groupIds);
-        String groupId = groupIds.get(0);
-        List<Candidate> members = byGroup.get(groupId);
-        if (members == null || members.isEmpty()) {
-            return null;
-        }
-        String strategy = "balance";
-        for (Candidate m : members) {
-            if (Strings.isNotBlank(m.playerDistribution())) {
-                strategy = m.playerDistribution();
-                break;
+        for (String groupId : groupIds) {
+            List<Candidate> members = byGroup.get(groupId);
+            if (members == null || members.isEmpty()) {
+                continue;
+            }
+            String strategy = "balance";
+            for (Candidate m : members) {
+                if (Strings.isNotBlank(m.playerDistribution())) {
+                    strategy = m.playerDistribution();
+                    break;
+                }
+            }
+            Candidate chosen = pickMemberInternal(members, strategy, groupId, rr, random, joinableOnly);
+            if (chosen != null) {
+                return chosen.name();
             }
         }
-        Candidate chosen = pickMember(members, strategy, groupId, rr, random);
-        return chosen == null ? null : chosen.name();
+        return null;
     }
 
     /**
@@ -215,6 +297,17 @@ public final class ConnectionTactics {
             RoundRobinState rr,
             Random random
     ) {
+        return pickMemberInternal(members, strategy, groupId, rr, random, false);
+    }
+
+    private static Candidate pickMemberInternal(
+            List<Candidate> members,
+            String strategy,
+            String groupId,
+            RoundRobinState rr,
+            Random random,
+            boolean joinableOnly
+    ) {
         if (members == null || members.isEmpty()) {
             return null;
         }
@@ -223,11 +316,14 @@ public final class ConnectionTactics {
             if (m == null) {
                 continue;
             }
-            if (!m.hasJoinable() || m.joinable()) {
+            if (m.isEffectivelyJoinable()) {
                 joinable.add(m);
             }
         }
         if (joinable.isEmpty()) {
+            if (joinableOnly) {
+                return null;
+            }
             joinable = new ArrayList<Candidate>(members);
         }
         String tactic = strategy == null ? "" : strategy.trim().toLowerCase(Locale.ROOT);
@@ -272,6 +368,8 @@ public final class ConnectionTactics {
 
     /**
      * Build candidates from registry entries, overlaying live player counts when provided.
+     * Enforces live {@code current < max} even when {@code joinable: true} is present, and
+     * marks {@code draining: true} entries as unjoinable.
      */
     public static List<Candidate> candidatesFrom(
             List<BackendEntry> entries,
@@ -288,9 +386,12 @@ public final class ConnectionTactics {
             String name = entry.getName();
             int live = livePlayerCount == null ? -1 : livePlayerCount.applyAsInt(name);
             int current = live >= 0 ? live : entry.getCurrentPlayers();
-            int max = entry.getMaxPlayers() > 0 ? entry.getMaxPlayers() : 1;
+            boolean hasCapacityLimit = entry.getMaxPlayers() > 0;
+            int max = hasCapacityLimit ? entry.getMaxPlayers() : 1;
             boolean hasJoinable = entry.hasJoinable();
-            boolean joinable = hasJoinable ? entry.isJoinable() : current < max;
+            boolean capacityOk = !hasCapacityLimit || current < max;
+            boolean explicitJoinable = !hasJoinable || entry.isJoinable();
+            boolean joinable = !entry.isDraining() && explicitJoinable && capacityOk;
             out.add(new Candidate(
                     name,
                     entry.getGroupId(),
@@ -298,21 +399,35 @@ public final class ConnectionTactics {
                     current,
                     max,
                     joinable,
-                    hasJoinable || live >= 0 || entry.getMaxPlayers() > 0,
+                    hasJoinable || entry.isDraining() || live >= 0 || hasCapacityLimit,
                     entry.getRole()
             ));
         }
         return out;
     }
 
-    private static List<Candidate> filterRole(List<Candidate> all, ProxyBackendRole role, String exclude) {
+    private static Set<String> normalizeExcludes(Set<String> excludeNames) {
+        if (excludeNames == null || excludeNames.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> out = new HashSet<String>(excludeNames.size());
+        for (String name : excludeNames) {
+            String s = sanitize(name);
+            if (!s.isEmpty()) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    private static List<Candidate> filterRole(List<Candidate> all, ProxyBackendRole role, Set<String> excluded) {
         List<Candidate> out = new ArrayList<Candidate>();
         for (Candidate c : all) {
             if (c == null || c.role() != role) {
                 continue;
             }
             String name = sanitize(c.name());
-            if (name.isEmpty() || name.equals(exclude)) {
+            if (name.isEmpty() || excluded.contains(name)) {
                 continue;
             }
             out.add(c);

@@ -77,6 +77,15 @@ public final class PanelHttp implements Closeable {
         return new HttpPanelClient(config, client);
     }
 
+    /**
+     * Graceful close for config reloads: lets in-flight HTTP calls finish while closing idle
+     * pooled sockets and shutting down the dispatcher executor once drained.
+     */
+    public void closeGracefully() {
+        client.connectionPool().evictAll();
+        dispatcherExecutor.shutdown();
+    }
+
     @Override
     public void close() {
         client.dispatcher().cancelAll();

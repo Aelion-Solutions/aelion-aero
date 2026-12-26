@@ -83,6 +83,30 @@ class FleetSnapshotCacheTest {
         assertEquals("s1", cache.listServers().get(0).id());
     }
 
+    @Test
+    void scheduledRefreshBacksOffOnFailuresAndResetsOnRecovery() {
+        RecordingClient client = new RecordingClient();
+        client.fail = true;
+        FleetSnapshotCache cache = cacheOf(client);
+
+        // First scheduled poll fails and sets backoff.
+        cache.scheduledRefresh();
+        assertEquals(1, client.listServerCalls.get());
+        assertEquals(1, cache.consecutiveFailures());
+
+        // Immediate second scheduled poll is skipped due to exponential backoff.
+        cache.scheduledRefresh();
+        assertEquals(1, client.listServerCalls.get());
+
+        // Explicit manual refresh bypasses backoff and resets failure counter on recovery.
+        client.fail = false;
+        client.servers = Collections.singletonList(server("s9", "recovered"));
+        cache.refresh();
+        assertEquals(2, client.listServerCalls.get());
+        assertEquals(0, cache.consecutiveFailures());
+        assertEquals("s9", cache.listServers().get(0).id());
+    }
+
     private static FleetSnapshotCache cacheOf(RecordingClient client) {
         return new FleetSnapshotCache(
                 FleetSnapshotCacheTest::configured,
@@ -106,6 +130,7 @@ class FleetSnapshotCacheTest {
     private static final class RecordingClient implements PanelClient {
         private volatile List<ServerInfoResponse> servers = Collections.emptyList();
         private volatile boolean block;
+        private volatile boolean fail;
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch release = new CountDownLatch(1);
         private final AtomicInteger listServerCalls = new AtomicInteger();
@@ -123,6 +148,9 @@ class FleetSnapshotCacheTest {
         @Override
         public List<ServerInfoResponse> listServers() {
             listServerCalls.incrementAndGet();
+            if (fail) {
+                throw new com.aelion.aero.common.api.PanelApiException(503, "panel restarting");
+            }
             waitIfBlocked();
             return servers;
         }

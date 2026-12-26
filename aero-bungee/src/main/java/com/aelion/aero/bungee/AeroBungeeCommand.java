@@ -141,6 +141,16 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
             if (player == null) {
                 return false;
             }
+            BackendRegistryService registry = plugin.registryService();
+            // Fast path: resolve by cached registry group metadata without hitting Panel HTTP.
+            if (Strings.isNotBlank(groupKey) && registry != null) {
+                java.util.Optional<ServerInfo> cachedGroupTarget = registry.resolveGroupTarget(
+                        groupKey, Collections.emptySet(), Collections.emptyMap());
+                if (cachedGroupTarget.isPresent()) {
+                    player.connect(cachedGroupTarget.get());
+                    return true;
+                }
+            }
             ControlTransferRequest req = new ControlTransferRequest();
             req.setUuid(player.getUniqueId().toString());
             if (Strings.isNotBlank(serverKey)) {
@@ -152,7 +162,6 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
                 req.setGroupName(groupKey);
             }
             List<String> registryNames = new ArrayList<>();
-            BackendRegistryService registry = plugin.registryService();
             if (registry != null) {
                 for (BackendEntry entry : registry.snapshot().getBackends()) {
                     if (entry != null && Strings.isNotBlank(entry.getName())) {

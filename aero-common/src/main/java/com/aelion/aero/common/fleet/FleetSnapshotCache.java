@@ -3,6 +3,7 @@ package com.aelion.aero.common.fleet;
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.common.AeroIo;
+import com.aelion.aero.common.api.ConditionalListResult;
 import com.aelion.aero.common.api.GroupInfoResponse;
 import com.aelion.aero.common.api.PanelApiException;
 import com.aelion.aero.common.api.PanelClient;
@@ -16,17 +17,21 @@ import java.util.List;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Stale-while-revalidate fleet snapshots. {@link #listServers()} / {@link #listGroups()} never
- * perform I/O. {@link #refresh()} is blocking and single-flight.
+ * Stale-while-revalidate fleet snapshots with ETag conditional polling and exponential backoff on
+ * panel outages. {@link #listServers()} / {@link #listGroups()} never perform I/O and read from a
+ * single atomic snapshot reference. {@link #refresh()} is blocking and single-flight.
  */
 public final class FleetSnapshotCache {
 
     public static final long DEFAULT_PERIOD_MS = 2_000L;
+    public static final long MAX_BACKOFF_MS = 30_000L;
+    private static final long WARN_COOLDOWN_MS = 30_000L;
 
     private final Supplier<AeroConfig> configSupplier;
     private final Function<AeroConfig, PanelClient> clientFactory;
@@ -34,10 +39,12 @@ public final class FleetSnapshotCache {
     private final long periodMs;
 
     private final AtomicBoolean refreshInFlight = new AtomicBoolean(false);
-    private volatile List<FleetServerSnapshot> servers = Collections.emptyList();
-    private volatile List<FleetGroupSnapshot> groups = Collections.emptyList();
+    private final AtomicReference<Snapshot> snapshotRef = new AtomicReference<Snapshot>(Snapshot.EMPTY);
+    private final AtomicReference<ScheduledFuture<?>> periodicRef = new AtomicReference<ScheduledFuture<?>>();
     private volatile String lastError;
-    private ScheduledFuture<?> periodic;
+    private volatile int consecutiveFailures;
+    private volatile long nextAllowedScheduledAttemptAtMs;
+    private volatile long lastWarnAtMs;
 
     public FleetSnapshotCache(
             Supplier<AeroConfig> configSupplier,
@@ -69,18 +76,29 @@ public final class FleetSnapshotCache {
      * Last successful server snapshot. Never triggers HTTP.
      */
     public List<FleetServerSnapshot> listServers() {
-        return servers;
+        return snapshotRef.get().servers;
     }
 
     /**
      * Last successful group snapshot. Never triggers HTTP.
      */
     public List<FleetGroupSnapshot> listGroups() {
-        return groups;
+        return snapshotRef.get().groups;
+    }
+
+    /**
+     * Epoch millis when the current snapshot was last validated (200 or 304), or {@code 0} if never.
+     */
+    public long lastFetchedAtMs() {
+        return snapshotRef.get().fetchedAtMs;
     }
 
     public String lastError() {
         return lastError;
+    }
+
+    int consecutiveFailures() {
+        return consecutiveFailures;
     }
 
     /**
@@ -88,6 +106,18 @@ public final class FleetSnapshotCache {
      * on the Bukkit primary thread.
      */
     public void refresh() {
+        doRefresh(false);
+    }
+
+    void scheduledRefresh() {
+        doRefresh(true);
+    }
+
+    private void doRefresh(boolean honorBackoff) {
+        long now = System.currentTimeMillis();
+        if (honorBackoff && now < nextAllowedScheduledAttemptAtMs) {
+            return;
+        }
         AeroConfig config = configSupplier.get();
         if (config == null || !config.isPanelConfigured()) {
             lastError = "Aero panel not configured";
@@ -98,41 +128,78 @@ public final class FleetSnapshotCache {
         }
         try {
             PanelClient client = clientFactory.apply(config);
-            List<ServerInfoResponse> serverResponses = client.listServers();
-            List<GroupInfoResponse> groupResponses = client.listGroups();
-            this.servers = mapServers(serverResponses);
-            this.groups = mapGroups(groupResponses);
+            if (client == null) {
+                lastError = "Aero panel client unavailable";
+                return;
+            }
+            Snapshot prev = snapshotRef.get();
+            ConditionalListResult<ServerInfoResponse> serverResult =
+                    client.listServersConditional(prev.serversEtag);
+            ConditionalListResult<GroupInfoResponse> groupResult =
+                    client.listGroupsConditional(prev.groupsEtag);
+
+            List<FleetServerSnapshot> nextServers = serverResult.isNotModified()
+                    ? prev.servers
+                    : mapServers(serverResult.items());
+            List<FleetGroupSnapshot> nextGroups = groupResult.isNotModified()
+                    ? prev.groups
+                    : mapGroups(groupResult.items());
+            String nextServersEtag = serverResult.etag();
+            String nextGroupsEtag = groupResult.etag();
+
+            snapshotRef.set(new Snapshot(
+                    nextServers,
+                    nextGroups,
+                    System.currentTimeMillis(),
+                    nextServersEtag,
+                    nextGroupsEtag
+            ));
             this.lastError = null;
+            this.consecutiveFailures = 0;
+            this.nextAllowedScheduledAttemptAtMs = 0L;
         } catch (PanelNotConfiguredException e) {
             lastError = "Aero panel not configured";
         } catch (PanelApiException e) {
             lastError = "Panel HTTP " + e.statusCode() + ": " + e.getMessage();
-            warn.accept("Fleet refresh failed: " + lastError, null);
+            recordFailure("Fleet refresh failed: " + lastError, null);
         } catch (RuntimeException e) {
             lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            warn.accept("Fleet refresh failed", e);
+            recordFailure("Fleet refresh failed", e);
         } finally {
             refreshInFlight.set(false);
         }
     }
 
-    public void start(AeroIo io) {
+    private void recordFailure(String message, Throwable thrown) {
+        long now = System.currentTimeMillis();
+        int failures = ++consecutiveFailures;
+        int shift = Math.min(failures, 4);
+        long backoffMs = Math.min(MAX_BACKOFF_MS, periodMs << shift);
+        nextAllowedScheduledAttemptAtMs = now + backoffMs;
+        if (failures == 1 || (now - lastWarnAtMs) >= WARN_COOLDOWN_MS) {
+            lastWarnAtMs = now;
+            warn.accept(message + " (backoff " + (backoffMs / 1000L) + "s, failures=" + failures + ")", thrown);
+        }
+    }
+
+    public synchronized void start(AeroIo io) {
         stop();
         if (io == null) {
             return;
         }
-        periodic = io.scheduleWithFixedDelay(new Runnable() {
+        ScheduledFuture<?> future = io.scheduleWithFixedDelay(new Runnable() {
             @Override
             public void run() {
-                refresh();
+                scheduledRefresh();
             }
         }, 0L, periodMs, TimeUnit.MILLISECONDS);
+        periodicRef.set(future);
     }
 
-    public void stop() {
-        if (periodic != null) {
-            periodic.cancel(false);
-            periodic = null;
+    public synchronized void stop() {
+        ScheduledFuture<?> existing = periodicRef.getAndSet(null);
+        if (existing != null) {
+            existing.cancel(false);
         }
     }
 
@@ -149,6 +216,7 @@ public final class FleetSnapshotCache {
 
     public static FleetServerSnapshot mapServer(ServerInfoResponse r) {
         String proxy = Strings.isBlank(r.getProxyName()) ? r.getName() : r.getProxyName();
+        boolean joinable = r.isJoinable() && !r.isDraining();
         return new FleetServerSnapshot(
                 r.getId(),
                 r.getName(),
@@ -159,7 +227,7 @@ public final class FleetSnapshotCache {
                 r.getMaxPlayers(),
                 r.getGroupId(),
                 r.getGroupName(),
-                r.isJoinable(),
+                joinable,
                 proxy,
                 r.getMotd()
         );
@@ -175,6 +243,7 @@ public final class FleetSnapshotCache {
             if (g.getMembers() != null) {
                 for (GroupInfoResponse.GroupMemberInfo m : g.getMembers()) {
                     String proxy = Strings.isBlank(m.getProxyName()) ? m.getName() : m.getProxyName();
+                    boolean joinable = m.isJoinable() && !m.isDraining();
                     members.add(new FleetServerSnapshot(
                             m.getId(),
                             m.getName(),
@@ -185,7 +254,7 @@ public final class FleetSnapshotCache {
                             m.getMaxPlayers(),
                             g.getId(),
                             g.getName(),
-                            m.isJoinable(),
+                            joinable,
                             proxy,
                             m.getMotd()
                     ));
@@ -203,5 +272,35 @@ public final class FleetSnapshotCache {
             ));
         }
         return Collections.unmodifiableList(out);
+    }
+
+    private static final class Snapshot {
+        static final Snapshot EMPTY = new Snapshot(
+                Collections.<FleetServerSnapshot>emptyList(),
+                Collections.<FleetGroupSnapshot>emptyList(),
+                0L,
+                null,
+                null
+        );
+
+        final List<FleetServerSnapshot> servers;
+        final List<FleetGroupSnapshot> groups;
+        final long fetchedAtMs;
+        final String serversEtag;
+        final String groupsEtag;
+
+        Snapshot(
+                List<FleetServerSnapshot> servers,
+                List<FleetGroupSnapshot> groups,
+                long fetchedAtMs,
+                String serversEtag,
+                String groupsEtag
+        ) {
+            this.servers = servers;
+            this.groups = groups;
+            this.fetchedAtMs = fetchedAtMs;
+            this.serversEtag = serversEtag;
+            this.groupsEtag = groupsEtag;
+        }
     }
 }
