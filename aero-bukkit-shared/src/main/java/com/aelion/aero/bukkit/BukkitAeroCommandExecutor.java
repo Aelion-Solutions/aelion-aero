@@ -5,6 +5,8 @@ import com.aelion.aero.common.Permissions;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.command.AeroCommandMessages;
 import com.aelion.aero.common.command.AeroCommandService;
+import com.aelion.aero.common.command.AeroStatusSnapshot;
+import com.aelion.aero.common.command.DrainCommandArgs;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.util.Strings;
 import java.util.Collections;
@@ -30,6 +32,16 @@ public final class BukkitAeroCommandExecutor implements CommandExecutor, TabComp
     private final AeroReloadAction reloadAction;
     private final AeroFleetService fleetService;
     private final Supplier<PanelClient> panelClientSupplier;
+    private final BukkitAeroBootstrap bootstrap;
+
+    public BukkitAeroCommandExecutor(JavaPlugin plugin, BukkitAeroBootstrap bootstrap) {
+        this.plugin = plugin;
+        this.bootstrap = bootstrap;
+        this.configSupplier = bootstrap::config;
+        this.reloadAction = bootstrap::reloadAeroConfig;
+        this.fleetService = bootstrap.fleetService();
+        this.panelClientSupplier = bootstrap::panelClient;
+    }
 
     public BukkitAeroCommandExecutor(
             JavaPlugin plugin,
@@ -48,6 +60,7 @@ public final class BukkitAeroCommandExecutor implements CommandExecutor, TabComp
             Supplier<PanelClient> panelClientSupplier
     ) {
         this.plugin = plugin;
+        this.bootstrap = null;
         this.configSupplier = configSupplier;
         this.reloadAction = reloadAction;
         this.fleetService = fleetService;
@@ -206,6 +219,54 @@ public final class BukkitAeroCommandExecutor implements CommandExecutor, TabComp
         @Override
         public List<String> onlinePlayerNames() {
             return onlineNames();
+        }
+
+        @Override
+        public AeroStatusSnapshot statusSnapshot() {
+            if (bootstrap != null) {
+                return bootstrap.statusSnapshot();
+            }
+            return AeroCommandService.Platform.super.statusSnapshot();
+        }
+
+        @Override
+        public List<String> liveServerNames() {
+            if (bootstrap != null) {
+                return bootstrap.liveServerNames();
+            }
+            return AeroCommandService.Platform.super.liveServerNames();
+        }
+
+        @Override
+        public List<String> liveGroupNames() {
+            if (bootstrap != null) {
+                return bootstrap.liveGroupNames();
+            }
+            return AeroCommandService.Platform.super.liveGroupNames();
+        }
+
+        @Override
+        public AeroCommandService.ActionResult sendPlayers(String sourceSelector, String targetSelector) {
+            if (bootstrap != null) {
+                return bootstrap.sendPlayers(sourceSelector, targetSelector);
+            }
+            return AeroCommandService.Platform.super.sendPlayers(sourceSelector, targetSelector);
+        }
+
+        @Override
+        public AeroCommandService.ActionResult drainTarget(DrainCommandArgs.DrainRequest request) {
+            if (bootstrap != null) {
+                return bootstrap.drainTarget(request);
+            }
+            return AeroCommandService.Platform.super.drainTarget(request);
+        }
+
+        @Override
+        public AeroCommandService.ActionResult setMaintenance(DrainCommandArgs.MaintenanceRequest request) {
+            if (bootstrap != null) {
+                return bootstrap.setMaintenance(request);
+            }
+            return AeroCommandService.Platform.super.setMaintenance(request);
         }
     }
 

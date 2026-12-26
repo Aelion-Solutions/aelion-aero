@@ -2,6 +2,7 @@ package com.aelion.aero.api;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Shared fleet bridge registered by Aero on Bukkit/Paper backends.
@@ -117,4 +118,91 @@ public interface AeroFleetService {
      * @return {@code true} if Connect was sent; {@code false} if no joinable member / offline / failed
      */
     boolean transferToGroup(UUID playerId, String groupIdOrName);
+
+    /**
+     * Returns the latest atomic fleet snapshot (servers, groups, and fetch timestamp).
+     *
+     * <p>Never performs I/O.
+     *
+     * @return current fleet snapshot, never {@code null}
+     */
+    default FleetSnapshot snapshot() {
+        return new FleetSnapshot(listServers(), listGroups(), 0L);
+    }
+
+    /**
+     * Subscribe to platform-neutral fleet snapshot updates without polling.
+     *
+     * <p>Listeners are invoked whenever Aero receives a non-304 changed snapshot from the panel.
+     * On Bukkit/Paper backends listeners may run on the Aero I/O thread; plugins that touch Bukkit
+     * world/entity APIs should either hop to the primary thread or listen to the Bukkit
+     * {@code AeroFleetUpdateEvent} instead.
+     *
+     * @param listener snapshot consumer; {@code null} is ignored
+     */
+    default void addFleetListener(Consumer<FleetSnapshot> listener) {
+    }
+
+    /**
+     * Unsubscribe a previously registered fleet snapshot listener.
+     *
+     * @param listener listener previously passed to {@link #addFleetListener(Consumer)}
+     */
+    default void removeFleetListener(Consumer<FleetSnapshot> listener) {
+    }
+
+    /**
+     * Override whether this local server is advertised as joinable to the panel and lobby signs.
+     *
+     * <p>Triggers a coalesced early status report so signs and the panel update within milliseconds.
+     * Active graceful drain still forces the effective joinable status to {@code false}.
+     *
+     * @param joinable {@code true} to allow joins, {@code false} to mark this server unjoinable
+     */
+    default void setLocalJoinable(boolean joinable) {
+    }
+
+    /**
+     * Clear any manual joinability override set via {@link #setLocalJoinable(boolean)}, restoring
+     * default automatic capacity and drain checks.
+     */
+    default void clearLocalJoinable() {
+    }
+
+    /**
+     * Returns the current manual joinability override, or {@code null} if automatic checks apply.
+     *
+     * @return manual joinable override, or {@code null}
+     */
+    default Boolean getLocalJoinable() {
+        return null;
+    }
+
+    /**
+     * Set a plugin-reported game state for this local server (e.g. {@code "LOBBY"},
+     * {@code "STARTING"}, {@code "INGAME"}, {@code "ENDING"}, {@code "MAINTENANCE"}).
+     *
+     * <p>Values are normalized (trimmed, uppercased, whitespace collapsed to {@code '_'}) and
+     * bounded to 32 characters. Blank or {@code null} values clear the state. Triggers a coalesced
+     * early status report to the panel.
+     *
+     * @param state game state label, or {@code null} / blank to clear
+     */
+    default void setLocalState(String state) {
+    }
+
+    /**
+     * Clear any plugin-reported game state set via {@link #setLocalState(String)}.
+     */
+    default void clearLocalState() {
+    }
+
+    /**
+     * Returns the normalized plugin-reported game state for this local server, or {@code null} if unset.
+     *
+     * @return local state, or {@code null}
+     */
+    default String getLocalState() {
+        return null;
+    }
 }

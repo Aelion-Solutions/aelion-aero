@@ -4,16 +4,23 @@ import com.aelion.aero.api.AeroFleetService;
 import com.aelion.aero.bukkit.BukkitAeroBootstrap;
 import com.aelion.aero.common.AeroConstants;
 import com.aelion.aero.common.Permissions;
-import com.aelion.aero.common.command.AeroCommandService;
-import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.api.PanelClient;
+import com.aelion.aero.common.command.AeroCommandService;
+import com.aelion.aero.common.command.AeroStatusSnapshot;
+import com.aelion.aero.common.command.DrainCommandArgs;
+import com.aelion.aero.common.config.AeroConfig;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import com.mojang.brigadier.tree.LiteralCommandNode;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.command.CommandSender;
@@ -74,6 +81,12 @@ public final class AeroPaperPlugin extends JavaPlugin {
                                 dispatch(ctx.getSource().getSender(), new String[] {"info"});
                                 return Command.SINGLE_SUCCESS;
                             }))
+                    .then(Commands.literal("status")
+                            .requires(stack -> Permissions.allowsInfo(stack.getSender()::hasPermission))
+                            .executes(ctx -> {
+                                dispatch(ctx.getSource().getSender(), new String[] {"status"});
+                                return Command.SINGLE_SUCCESS;
+                            }))
                     .then(Commands.literal("reload")
                             .requires(stack -> Permissions.allowsAdmin(stack.getSender()::hasPermission))
                             .executes(ctx -> {
@@ -106,6 +119,7 @@ public final class AeroPaperPlugin extends JavaPlugin {
                     .then(Commands.literal("kick")
                             .requires(stack -> Permissions.allowsAdmin(stack.getSender()::hasPermission))
                             .then(Commands.argument("args", StringArgumentType.greedyString())
+                                    .suggests((ctx, builder) -> suggestVerb("kick", ctx, builder))
                                     .executes(ctx -> dispatchVerb(
                                             ctx.getSource().getSender(),
                                             "kick",
@@ -117,12 +131,49 @@ public final class AeroPaperPlugin extends JavaPlugin {
                     .then(Commands.literal("transfer")
                             .requires(stack -> Permissions.allowsAdmin(stack.getSender()::hasPermission))
                             .then(Commands.argument("args", StringArgumentType.greedyString())
+                                    .suggests((ctx, builder) -> suggestVerb("transfer", ctx, builder))
                                     .executes(ctx -> dispatchVerb(
                                             ctx.getSource().getSender(),
                                             "transfer",
                                             StringArgumentType.getString(ctx, "args"))))
                             .executes(ctx -> {
                                 dispatch(ctx.getSource().getSender(), new String[] {"transfer"});
+                                return Command.SINGLE_SUCCESS;
+                            }))
+                    .then(Commands.literal("send")
+                            .requires(stack -> Permissions.allowsSend(stack.getSender()::hasPermission))
+                            .then(Commands.argument("args", StringArgumentType.greedyString())
+                                    .suggests((ctx, builder) -> suggestVerb("send", ctx, builder))
+                                    .executes(ctx -> dispatchVerb(
+                                            ctx.getSource().getSender(),
+                                            "send",
+                                            StringArgumentType.getString(ctx, "args"))))
+                            .executes(ctx -> {
+                                dispatch(ctx.getSource().getSender(), new String[] {"send"});
+                                return Command.SINGLE_SUCCESS;
+                            }))
+                    .then(Commands.literal("drain")
+                            .requires(stack -> Permissions.allowsDrain(stack.getSender()::hasPermission))
+                            .then(Commands.argument("args", StringArgumentType.greedyString())
+                                    .suggests((ctx, builder) -> suggestVerb("drain", ctx, builder))
+                                    .executes(ctx -> dispatchVerb(
+                                            ctx.getSource().getSender(),
+                                            "drain",
+                                            StringArgumentType.getString(ctx, "args"))))
+                            .executes(ctx -> {
+                                dispatch(ctx.getSource().getSender(), new String[] {"drain"});
+                                return Command.SINGLE_SUCCESS;
+                            }))
+                    .then(Commands.literal("maintenance")
+                            .requires(stack -> Permissions.allowsDrain(stack.getSender()::hasPermission))
+                            .then(Commands.argument("args", StringArgumentType.greedyString())
+                                    .suggests((ctx, builder) -> suggestVerb("maintenance", ctx, builder))
+                                    .executes(ctx -> dispatchVerb(
+                                            ctx.getSource().getSender(),
+                                            "maintenance",
+                                            StringArgumentType.getString(ctx, "args"))))
+                            .executes(ctx -> {
+                                dispatch(ctx.getSource().getSender(), new String[] {"maintenance"});
                                 return Command.SINGLE_SUCCESS;
                             }))
                     // Fallback: forward unknown / proxy-only verbs to AeroCommandService for styled
@@ -158,6 +209,36 @@ public final class AeroPaperPlugin extends JavaPlugin {
         System.arraycopy(rest, 0, args, 1, rest.length);
         dispatch(sender, args);
         return Command.SINGLE_SUCCESS;
+    }
+
+    private CompletableFuture<Suggestions> suggestVerb(
+            String verb,
+            CommandContext<CommandSourceStack> ctx,
+            SuggestionsBuilder builder
+    ) {
+        String remaining = builder.getRemaining();
+        int lastSpace = remaining.lastIndexOf(' ');
+        SuggestionsBuilder tokenBuilder = lastSpace >= 0
+                ? builder.createOffset(builder.getStart() + lastSpace + 1)
+                : builder;
+        String before = lastSpace >= 0 ? remaining.substring(0, lastSpace).trim() : "";
+        String current = lastSpace >= 0 ? remaining.substring(lastSpace + 1) : remaining;
+        List<String> tokens = new ArrayList<>();
+        tokens.add(verb);
+        if (!before.isEmpty()) {
+            for (String part : before.split("\\s+")) {
+                if (!part.isEmpty()) {
+                    tokens.add(part);
+                }
+            }
+        }
+        tokens.add(current);
+        PaperCommandPlatform platform = new PaperCommandPlatform(ctx.getSource().getSender());
+        for (String suggestion : AeroCommandService.tabComplete(
+                tokens.toArray(new String[0]), platform, platform.onlinePlayerNames())) {
+            tokenBuilder.suggest(suggestion);
+        }
+        return tokenBuilder.buildFuture();
     }
 
     private final class PaperCommandPlatform implements AeroCommandService.Platform {
@@ -273,6 +354,36 @@ public final class AeroPaperPlugin extends JavaPlugin {
             return getServer().getOnlinePlayers().stream()
                     .map(org.bukkit.entity.Player::getName)
                     .toList();
+        }
+
+        @Override
+        public AeroStatusSnapshot statusSnapshot() {
+            return bootstrap.statusSnapshot();
+        }
+
+        @Override
+        public List<String> liveServerNames() {
+            return bootstrap.liveServerNames();
+        }
+
+        @Override
+        public List<String> liveGroupNames() {
+            return bootstrap.liveGroupNames();
+        }
+
+        @Override
+        public AeroCommandService.ActionResult sendPlayers(String sourceSelector, String targetSelector) {
+            return bootstrap.sendPlayers(sourceSelector, targetSelector);
+        }
+
+        @Override
+        public AeroCommandService.ActionResult drainTarget(DrainCommandArgs.DrainRequest request) {
+            return bootstrap.drainTarget(request);
+        }
+
+        @Override
+        public AeroCommandService.ActionResult setMaintenance(DrainCommandArgs.MaintenanceRequest request) {
+            return bootstrap.setMaintenance(request);
         }
     }
 }

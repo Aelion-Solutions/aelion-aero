@@ -2,6 +2,7 @@ package com.aelion.aero.common.fleet;
 
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
+import com.aelion.aero.api.FleetSnapshot;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.api.ConditionalListResult;
 import com.aelion.aero.common.api.GroupInfoResponse;
@@ -14,11 +15,14 @@ import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -41,6 +45,11 @@ public final class FleetSnapshotCache {
     private final AtomicBoolean refreshInFlight = new AtomicBoolean(false);
     private final AtomicReference<Snapshot> snapshotRef = new AtomicReference<Snapshot>(Snapshot.EMPTY);
     private final AtomicReference<ScheduledFuture<?>> periodicRef = new AtomicReference<ScheduledFuture<?>>();
+    private final CopyOnWriteArrayList<Consumer<FleetSnapshot>> listeners =
+            new CopyOnWriteArrayList<Consumer<FleetSnapshot>>();
+    private final AtomicLong totalConditionalRequests = new AtomicLong(0L);
+    private final AtomicLong etagNotModifiedCount = new AtomicLong(0L);
+    private volatile long lastRttMillis = -1L;
     private volatile String lastError;
     private volatile int consecutiveFailures;
     private volatile long nextAllowedScheduledAttemptAtMs;
@@ -73,24 +82,75 @@ public final class FleetSnapshotCache {
     }
 
     /**
+     * Last successful atomic fleet snapshot. Never triggers HTTP.
+     */
+    public FleetSnapshot snapshot() {
+        return snapshotRef.get().fleetSnapshot;
+    }
+
+    /**
      * Last successful server snapshot. Never triggers HTTP.
      */
     public List<FleetServerSnapshot> listServers() {
-        return snapshotRef.get().servers;
+        return snapshotRef.get().fleetSnapshot.servers();
     }
 
     /**
      * Last successful group snapshot. Never triggers HTTP.
      */
     public List<FleetGroupSnapshot> listGroups() {
-        return snapshotRef.get().groups;
+        return snapshotRef.get().fleetSnapshot.groups();
     }
 
     /**
      * Epoch millis when the current snapshot was last validated (200 or 304), or {@code 0} if never.
      */
     public long lastFetchedAtMs() {
-        return snapshotRef.get().fetchedAtMs;
+        return snapshotRef.get().fleetSnapshot.fetchedAtMillis();
+    }
+
+    public long totalConditionalRequests() {
+        return totalConditionalRequests.get();
+    }
+
+    public long etagNotModifiedCount() {
+        return etagNotModifiedCount.get();
+    }
+
+    /**
+     * ETag 304 hit ratio in {@code [0.0, 1.0]}, or {@code -1.0} if no conditional polls completed yet.
+     */
+    public double etagHitRatio() {
+        long total = totalConditionalRequests.get();
+        if (total <= 0L) {
+            return -1.0;
+        }
+        return (double) etagNotModifiedCount.get() / (double) total;
+    }
+
+    /**
+     * Last measured round-trip time of a fleet refresh in milliseconds, or {@code -1} if never measured.
+     */
+    public long lastRttMillis() {
+        return lastRttMillis;
+    }
+
+    /**
+     * Register a listener invoked whenever a non-304 refresh produces a changed fleet snapshot.
+     */
+    public void addListener(Consumer<FleetSnapshot> listener) {
+        if (listener != null) {
+            listeners.addIfAbsent(listener);
+        }
+    }
+
+    /**
+     * Remove a previously registered fleet snapshot listener.
+     */
+    public void removeListener(Consumer<FleetSnapshot> listener) {
+        if (listener != null) {
+            listeners.remove(listener);
+        }
     }
 
     public String lastError() {
@@ -133,30 +193,57 @@ public final class FleetSnapshotCache {
                 return;
             }
             Snapshot prev = snapshotRef.get();
+            long startNanos = System.nanoTime();
             ConditionalListResult<ServerInfoResponse> serverResult =
                     client.listServersConditional(prev.serversEtag);
             ConditionalListResult<GroupInfoResponse> groupResult =
                     client.listGroupsConditional(prev.groupsEtag);
+            long elapsedMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+            this.lastRttMillis = elapsedMs;
 
+            totalConditionalRequests.addAndGet(2L);
+            if (serverResult.isNotModified()) {
+                etagNotModifiedCount.incrementAndGet();
+            }
+            if (groupResult.isNotModified()) {
+                etagNotModifiedCount.incrementAndGet();
+            }
+
+            List<FleetServerSnapshot> prevServers = prev.fleetSnapshot.servers();
+            List<FleetGroupSnapshot> prevGroups = prev.fleetSnapshot.groups();
             List<FleetServerSnapshot> nextServers = serverResult.isNotModified()
-                    ? prev.servers
+                    ? prevServers
                     : mapServers(serverResult.items());
             List<FleetGroupSnapshot> nextGroups = groupResult.isNotModified()
-                    ? prev.groups
+                    ? prevGroups
                     : mapGroups(groupResult.items());
             String nextServersEtag = serverResult.etag();
             String nextGroupsEtag = groupResult.etag();
 
-            snapshotRef.set(new Snapshot(
+            boolean initialFetch = prev.fleetSnapshot.fetchedAtMillis() == 0L;
+            boolean serversChanged = !serverResult.isNotModified()
+                    && (initialFetch || !nextServers.equals(prevServers));
+            boolean groupsChanged = !groupResult.isNotModified()
+                    && (initialFetch || !nextGroups.equals(prevGroups));
+            boolean changed = serversChanged || groupsChanged;
+
+            FleetSnapshot published = new FleetSnapshot(
                     nextServers,
                     nextGroups,
-                    System.currentTimeMillis(),
+                    System.currentTimeMillis()
+            );
+            snapshotRef.set(new Snapshot(
+                    published,
                     nextServersEtag,
                     nextGroupsEtag
             ));
             this.lastError = null;
             this.consecutiveFailures = 0;
             this.nextAllowedScheduledAttemptAtMs = 0L;
+
+            if (changed) {
+                notifyListeners(published);
+            }
         } catch (PanelNotConfiguredException e) {
             lastError = "Aero panel not configured";
         } catch (PanelApiException e) {
@@ -167,6 +254,21 @@ public final class FleetSnapshotCache {
             recordFailure("Fleet refresh failed", e);
         } finally {
             refreshInFlight.set(false);
+        }
+    }
+
+    private void notifyListeners(FleetSnapshot published) {
+        if (listeners.isEmpty()) {
+            return;
+        }
+        for (Consumer<FleetSnapshot> listener : listeners) {
+            try {
+                listener.accept(published);
+            } catch (VirtualMachineError fatal) {
+                throw fatal;
+            } catch (Throwable t) {
+                warn.accept("Fleet snapshot listener threw an exception", t);
+            }
         }
     }
 
@@ -229,7 +331,8 @@ public final class FleetSnapshotCache {
                 r.getGroupName(),
                 joinable,
                 proxy,
-                r.getMotd()
+                r.getMotd(),
+                r.getCustomState()
         );
     }
 
@@ -256,7 +359,8 @@ public final class FleetSnapshotCache {
                             g.getName(),
                             joinable,
                             proxy,
-                            m.getMotd()
+                            m.getMotd(),
+                            m.getCustomState()
                     ));
                 }
             }
@@ -276,29 +380,21 @@ public final class FleetSnapshotCache {
 
     private static final class Snapshot {
         static final Snapshot EMPTY = new Snapshot(
-                Collections.<FleetServerSnapshot>emptyList(),
-                Collections.<FleetGroupSnapshot>emptyList(),
-                0L,
+                FleetSnapshot.empty(),
                 null,
                 null
         );
 
-        final List<FleetServerSnapshot> servers;
-        final List<FleetGroupSnapshot> groups;
-        final long fetchedAtMs;
+        final FleetSnapshot fleetSnapshot;
         final String serversEtag;
         final String groupsEtag;
 
         Snapshot(
-                List<FleetServerSnapshot> servers,
-                List<FleetGroupSnapshot> groups,
-                long fetchedAtMs,
+                FleetSnapshot fleetSnapshot,
                 String serversEtag,
                 String groupsEtag
         ) {
-            this.servers = servers;
-            this.groups = groups;
-            this.fetchedAtMs = fetchedAtMs;
+            this.fleetSnapshot = fleetSnapshot;
             this.serversEtag = serversEtag;
             this.groupsEtag = groupsEtag;
         }

@@ -18,6 +18,7 @@ public final class ServerInfoResponse {
     private Boolean draining;
     private String proxyName;
     private String motd;
+    private String customState;
 
     public String getId() {
         return id;
@@ -121,5 +122,13 @@ public final class ServerInfoResponse {
 
     public void setMotd(String motd) {
         this.motd = motd;
+    }
+
+    public String getCustomState() {
+        return customState;
+    }
+
+    public void setCustomState(String customState) {
+        this.customState = customState;
     }
 }

@@ -9,6 +9,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -31,16 +32,26 @@ public final class HttpPanelClient implements PanelClient {
 
     private final AeroConfig config;
     private final OkHttpClient httpClient;
+    private final AtomicLong lastRttMillis;
 
     public HttpPanelClient(AeroConfig config) {
-        this(config, null);
+        this(config, null, null);
     }
 
     public HttpPanelClient(AeroConfig config, OkHttpClient httpClient) {
+        this(config, httpClient, null);
+    }
+
+    HttpPanelClient(AeroConfig config, OkHttpClient httpClient, AtomicLong lastRttMillis) {
         this.config = config;
         this.httpClient = httpClient == null
                 ? PanelHttp.newClient(config != null && config.panelInsecureSsl())
                 : httpClient;
+        this.lastRttMillis = lastRttMillis == null ? new AtomicLong(-1L) : lastRttMillis;
+    }
+
+    public long lastRttMillis() {
+        return lastRttMillis.get();
     }
 
     OkHttpClient httpClient() {
@@ -149,7 +160,9 @@ public final class HttpPanelClient implements PanelClient {
     }
 
     private <T> T send(Request request, Class<T> type) {
+        long startNanos = System.nanoTime();
         try (Response response = httpClient.newCall(request).execute()) {
+            recordRtt(startNanos);
             int status = response.code();
             String body = readBody(response);
             if (status < 200 || status >= 300) {
@@ -179,7 +192,9 @@ public final class HttpPanelClient implements PanelClient {
             TypeReference<List<T>> type,
             String previousEtag
     ) {
+        long startNanos = System.nanoTime();
         try (Response response = httpClient.newCall(request).execute()) {
+            recordRtt(startNanos);
             int status = response.code();
             String etag = response.header("ETag");
             if (status == 304) {
@@ -199,6 +214,11 @@ public final class HttpPanelClient implements PanelClient {
         } catch (IOException e) {
             throw new PanelApiException(0, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         }
+    }
+
+    private void recordRtt(long startNanos) {
+        long elapsedMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+        lastRttMillis.set(elapsedMs);
     }
 
     private static String readBody(Response response) throws IOException {

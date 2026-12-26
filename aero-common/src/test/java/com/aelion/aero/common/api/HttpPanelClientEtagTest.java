@@ -101,6 +101,10 @@ class HttpPanelClientEtagTest {
             assertEquals(1, server304Count.get());
             assertEquals(2, group304Count.get());
             assertFalse(cache.listServers().get(0).joinable());
+            assertTrue(panelHttp.lastRttMillis() >= 0L);
+            assertEquals(6L, cache.totalConditionalRequests());
+            assertEquals(3L, cache.etagNotModifiedCount());
+            assertEquals(0.5, cache.etagHitRatio(), 0.001);
         } finally {
             panelHttp.close();
             http.stop(0);

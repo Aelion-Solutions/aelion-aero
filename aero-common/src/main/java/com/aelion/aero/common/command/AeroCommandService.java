@@ -12,11 +12,14 @@ import com.aelion.aero.common.api.ServerInfoResponse;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.util.Strings;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -106,6 +109,101 @@ public final class AeroCommandService {
         default PanelClient panelClient() {
             return new HttpPanelClient(config());
         }
+
+        /**
+         * Live operator diagnostics snapshot for {@code /ae status} and {@code /aes status}.
+         */
+        default AeroStatusSnapshot statusSnapshot() {
+            AeroConfig cfg = config();
+            AeroConfig.ControlConfig ctrl = cfg == null ? AeroConfig.ControlConfig.disabled() : cfg.control();
+            Runtime rt = Runtime.getRuntime();
+            long usedMb = Math.max(0L, (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L));
+            long maxMb = Math.max(0L, rt.maxMemory() / (1024L * 1024L));
+            return AeroStatusSnapshot.builder()
+                    .control(ctrl.enabled(), ctrl.enabled(), ctrl.bind() + ":" + ctrl.port())
+                    .panel(cfg == null ? "" : cfg.panelHostForDisplay(),
+                            cfg != null && cfg.isPanelConfigured(),
+                            -1L)
+                    .fleet(-1L, 0L, 0L, liveServerNames().size(), liveGroupNames().size())
+                    .performance(null, null, Long.valueOf(usedMb), Long.valueOf(maxMb))
+                    .build();
+        }
+
+        /**
+         * Known live backend server names for tab-completion (never performs I/O).
+         */
+        default List<String> liveServerNames() {
+            Set<String> names = new LinkedHashSet<>();
+            for (BackendEntry entry : backendsSnapshot()) {
+                if (entry != null && Strings.isNotBlank(entry.getName())) {
+                    names.add(entry.getName().trim());
+                }
+            }
+            return new ArrayList<>(names);
+        }
+
+        /**
+         * Known live group names/ids for tab-completion (never performs I/O).
+         */
+        default List<String> liveGroupNames() {
+            Set<String> groups = new LinkedHashSet<>();
+            for (BackendEntry entry : backendsSnapshot()) {
+                if (entry != null && Strings.isNotBlank(entry.getGroupId())) {
+                    groups.add(entry.getGroupId().trim());
+                }
+            }
+            return new ArrayList<>(groups);
+        }
+
+        /**
+         * Execute a mass player transfer ({@code /ae send} / {@code /aes send}).
+         * Invoked asynchronously via {@link #runAsync(Runnable)}.
+         */
+        default ActionResult sendPlayers(String sourceSelector, String targetSelector) {
+            return ActionResult.error("Mass transfer is not supported on this server.");
+        }
+
+        /**
+         * Execute a graceful drain command ({@code /ae drain} / {@code /aes drain}).
+         * Invoked asynchronously via {@link #runAsync(Runnable)}.
+         */
+        default ActionResult drainTarget(DrainCommandArgs.DrainRequest request) {
+            return ActionResult.error("Drain is not supported on this server.");
+        }
+
+        /**
+         * Execute a maintenance toggle command ({@code /ae maintenance} / {@code /aes maintenance}).
+         * Invoked asynchronously via {@link #runAsync(Runnable)}.
+         */
+        default ActionResult setMaintenance(DrainCommandArgs.MaintenanceRequest request) {
+            return ActionResult.error("Maintenance toggle is not supported on this server.");
+        }
+    }
+
+    public static final class ActionResult {
+        private final boolean ok;
+        private final String message;
+
+        private ActionResult(boolean ok, String message) {
+            this.ok = ok;
+            this.message = message == null ? "" : message;
+        }
+
+        public static ActionResult ok(String message) {
+            return new ActionResult(true, message);
+        }
+
+        public static ActionResult error(String message) {
+            return new ActionResult(false, message);
+        }
+
+        public boolean isOk() {
+            return ok;
+        }
+
+        public String message() {
+            return message;
+        }
     }
 
     private AeroCommandService() {
@@ -116,18 +214,28 @@ public final class AeroCommandService {
         boolean canInfo = Permissions.allowsInfo(platform::hasPermission);
         boolean canAdmin = Permissions.allowsAdmin(platform::hasPermission);
         boolean canCreate = Permissions.allowsCreate(platform::hasPermission);
+        boolean canSend = Permissions.allowsSend(platform::hasPermission);
+        boolean canDrain = Permissions.allowsDrain(platform::hasPermission);
         switch (sub) {
             case "help":
                 if (!requirePerm(platform, canInfo)) {
                     return;
                 }
-                platform.sendAll(AeroCommandMessages.help(platform.isProxy(), canInfo, canAdmin, canCreate));
+                platform.sendAll(AeroCommandMessages.help(
+                        platform.isProxy(), canInfo, canAdmin, canCreate, canSend, canDrain));
                 break;
             case "info":
                 if (!requirePerm(platform, canInfo)) {
                     return;
                 }
                 platform.sendAll(AeroCommandMessages.info(platform.config()));
+                break;
+            case "status":
+                if (!requirePerm(platform, canInfo)) {
+                    return;
+                }
+                platform.sendAll(AeroCommandMessages.formatStatus(
+                        platform.statusSnapshot(), platform.isProxy()));
                 break;
             case "reload":
                 if (!requirePerm(platform, canAdmin)) {
@@ -176,6 +284,24 @@ public final class AeroCommandService {
                 }
                 transfer(platform, args);
                 break;
+            case "send":
+                if (!requirePerm(platform, canSend)) {
+                    return;
+                }
+                send(platform, args);
+                break;
+            case "drain":
+                if (!requirePerm(platform, canDrain)) {
+                    return;
+                }
+                drain(platform, args);
+                break;
+            case "maintenance":
+                if (!requirePerm(platform, canDrain)) {
+                    return;
+                }
+                maintenance(platform, args);
+                break;
             case "notify":
                 if (!requirePerm(platform, canInfo)) {
                     return;
@@ -216,14 +342,49 @@ public final class AeroCommandService {
             boolean canAdmin,
             boolean canCreate
     ) {
+        return tabComplete(
+                args,
+                proxy,
+                onlinePlayers,
+                Collections.emptyList(),
+                Collections.emptyList(),
+                canInfo,
+                canAdmin,
+                canCreate,
+                canAdmin,
+                canAdmin);
+    }
+
+    public static List<String> tabComplete(
+            String[] args,
+            boolean proxy,
+            List<String> onlinePlayers,
+            List<String> liveServers,
+            List<String> liveGroups,
+            boolean canInfo,
+            boolean canAdmin,
+            boolean canCreate,
+            boolean canSend,
+            boolean canDrain
+    ) {
+        List<String> servers = liveServers == null ? Collections.emptyList() : liveServers;
+        List<String> groups = liveGroups == null ? Collections.emptyList() : liveGroups;
+        List<String> players = onlinePlayers == null ? Collections.emptyList() : onlinePlayers;
+
         if (args.length <= 1) {
             String prefix = args.length == 0 ? "" : args[0].toLowerCase(Locale.ROOT);
             Stream<String> roots = Stream.empty();
             if (canInfo) {
-                roots = Stream.of("help", "info", "ping", "servers");
+                roots = Stream.of("help", "info", "status", "ping", "servers");
             }
             if (canAdmin) {
                 roots = Stream.concat(roots, Stream.of("reload", "kick", "transfer"));
+            }
+            if (canSend) {
+                roots = Stream.concat(roots, Stream.of("send"));
+            }
+            if (canDrain) {
+                roots = Stream.concat(roots, Stream.of("drain", "maintenance"));
             }
             if (proxy && canInfo) {
                 roots = Stream.concat(roots, Stream.of("notify", "backends"));
@@ -231,7 +392,7 @@ public final class AeroCommandService {
             if (proxy && canCreate) {
                 roots = Stream.concat(roots, Stream.of("create-server"));
             }
-            return roots.filter(s -> s.startsWith(prefix)).collect(Collectors.toList());
+            return roots.distinct().filter(s -> s.startsWith(prefix)).collect(Collectors.toList());
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2) {
@@ -239,17 +400,62 @@ public final class AeroCommandService {
             if (canInfo && "servers".equals(sub)) {
                 return Stream.of("list").filter(s -> s.startsWith(prefix)).collect(Collectors.toList());
             }
-            if (canInfo && "notify".equals(sub)) {
+            if (proxy && canInfo && "notify".equals(sub)) {
                 return Stream.of("on", "off").filter(s -> s.startsWith(prefix)).collect(Collectors.toList());
             }
             if (proxy && canInfo && "backends".equals(sub)) {
                 return Stream.of("list").filter(s -> s.startsWith(prefix)).collect(Collectors.toList());
             }
             if (canAdmin && ("kick".equals(sub) || "transfer".equals(sub))) {
-                List<String> names = onlinePlayers == null ? Collections.emptyList() : onlinePlayers;
-                return names.stream()
-                        .filter(n -> n.toLowerCase(Locale.ROOT).startsWith(prefix))
-                        .collect(Collectors.toList());
+                return filterByPrefix(players, prefix);
+            }
+            if (canSend && "send".equals(sub)) {
+                List<String> options = new ArrayList<>();
+                options.add("all");
+                if (proxy) {
+                    for (String s : servers) {
+                        if (Strings.isNotBlank(s)) {
+                            options.add("server:" + s);
+                        }
+                    }
+                    for (String g : groups) {
+                        if (Strings.isNotBlank(g)) {
+                            options.add("group:" + g);
+                        }
+                    }
+                }
+                return filterByPrefix(options, prefix);
+            }
+            if (canDrain && "drain".equals(sub)) {
+                List<String> options = new ArrayList<>();
+                options.add("cancel");
+                if (proxy) {
+                    options.add("self");
+                    for (String s : servers) {
+                        if (Strings.isNotBlank(s)) {
+                            options.add(s);
+                        }
+                    }
+                    for (String g : groups) {
+                        if (Strings.isNotBlank(g)) {
+                            options.add("group:" + g);
+                        }
+                    }
+                } else {
+                    for (String g : groups) {
+                        if (Strings.isNotBlank(g)) {
+                            options.add(g);
+                        }
+                    }
+                    options.add("0");
+                    options.add("5");
+                    options.add("10");
+                    options.add("30");
+                }
+                return filterByPrefix(options, prefix);
+            }
+            if (canDrain && "maintenance".equals(sub)) {
+                return Stream.of("on", "off").filter(s -> s.startsWith(prefix)).collect(Collectors.toList());
             }
         }
         if (canInfo && args.length == 3 && "servers".equals(sub) && "list".equalsIgnoreCase(args[1])) {
@@ -258,22 +464,150 @@ public final class AeroCommandService {
         }
         if (canAdmin && args.length >= 3 && "transfer".equals(sub)) {
             String prefix = args[args.length - 1].toLowerCase(Locale.ROOT);
-            return Stream.of("server=", "group=")
-                    .filter(s -> s.startsWith(prefix))
-                    .collect(Collectors.toList());
+            List<String> options = new ArrayList<>();
+            if (prefix.startsWith("server:")) {
+                for (String s : servers) {
+                    if (Strings.isNotBlank(s)) {
+                        options.add("server:" + s);
+                    }
+                }
+            } else if (prefix.startsWith("group:")) {
+                for (String g : groups) {
+                    if (Strings.isNotBlank(g)) {
+                        options.add("group:" + g);
+                    }
+                }
+            } else {
+                if (servers.isEmpty()) {
+                    options.add("server=");
+                } else {
+                    for (String s : servers) {
+                        if (Strings.isNotBlank(s)) {
+                            options.add("server=" + s);
+                        }
+                    }
+                }
+                if (groups.isEmpty()) {
+                    options.add("group=");
+                } else {
+                    for (String g : groups) {
+                        if (Strings.isNotBlank(g)) {
+                            options.add("group=" + g);
+                        }
+                    }
+                }
+            }
+            return filterByPrefix(options, prefix);
+        }
+        if (canSend && args.length == 3 && "send".equals(sub)) {
+            String prefix = args[2].toLowerCase(Locale.ROOT);
+            List<String> options = new ArrayList<>();
+            if (prefix.startsWith("server:")) {
+                for (String s : servers) {
+                    if (Strings.isNotBlank(s)) {
+                        options.add("server:" + s);
+                    }
+                }
+            } else if (prefix.startsWith("group:")) {
+                for (String g : groups) {
+                    if (Strings.isNotBlank(g)) {
+                        options.add("group:" + g);
+                    }
+                }
+            } else {
+                for (String s : servers) {
+                    if (Strings.isNotBlank(s)) {
+                        options.add(s);
+                    }
+                }
+                for (String g : groups) {
+                    if (Strings.isNotBlank(g)) {
+                        options.add("group:" + g);
+                        options.add(g);
+                    }
+                }
+            }
+            return filterByPrefix(options, prefix);
+        }
+        if (canDrain && "drain".equals(sub)) {
+            String prefix = args[args.length - 1].toLowerCase(Locale.ROOT);
+            if (proxy && args.length == 3) {
+                List<String> options = new ArrayList<>();
+                if ("cancel".equalsIgnoreCase(args[1])) {
+                    options.add("self");
+                    for (String s : servers) {
+                        if (Strings.isNotBlank(s)) {
+                            options.add(s);
+                        }
+                    }
+                    for (String g : groups) {
+                        if (Strings.isNotBlank(g)) {
+                            options.add("group:" + g);
+                        }
+                    }
+                } else {
+                    options.add("cancel");
+                    for (String g : groups) {
+                        if (Strings.isNotBlank(g)) {
+                            options.add(g);
+                            options.add("group:" + g);
+                        }
+                    }
+                    options.add("0");
+                    options.add("5");
+                    options.add("10");
+                    options.add("30");
+                }
+                return filterByPrefix(options, prefix);
+            }
+            if ((proxy && args.length == 4 && !"cancel".equalsIgnoreCase(args[1]) && !"cancel".equalsIgnoreCase(args[2]))
+                    || (!proxy && args.length == 3 && !"cancel".equalsIgnoreCase(args[1]))) {
+                return Stream.of("0", "5", "10", "15", "30", "60")
+                        .filter(s -> s.startsWith(prefix))
+                        .collect(Collectors.toList());
+            }
+        }
+        if (canDrain && proxy && args.length == 3 && "maintenance".equals(sub)) {
+            String prefix = args[2].toLowerCase(Locale.ROOT);
+            List<String> options = new ArrayList<>();
+            for (String g : groups) {
+                if (Strings.isNotBlank(g)) {
+                    if (prefix.startsWith("group:")) {
+                        options.add("group:" + g);
+                    } else {
+                        options.add(g);
+                        options.add("group:" + g);
+                    }
+                }
+            }
+            return filterByPrefix(options, prefix);
         }
         return Collections.emptyList();
     }
 
-    /** Tab-complete using the caller's live permission set. */
+    /** Tab-complete using the caller's live permission set and live servers/groups. */
     public static List<String> tabComplete(String[] args, Platform platform, List<String> onlinePlayers) {
         return tabComplete(
                 args,
                 platform.isProxy(),
                 onlinePlayers,
+                platform.liveServerNames(),
+                platform.liveGroupNames(),
                 Permissions.allowsInfo(platform::hasPermission),
                 Permissions.allowsAdmin(platform::hasPermission),
-                Permissions.allowsCreate(platform::hasPermission));
+                Permissions.allowsCreate(platform::hasPermission),
+                Permissions.allowsSend(platform::hasPermission),
+                Permissions.allowsDrain(platform::hasPermission));
+    }
+
+    private static List<String> filterByPrefix(List<String> candidates, String lowerPrefix) {
+        Set<String> seen = new LinkedHashSet<>();
+        for (String item : candidates) {
+            if (item != null && item.toLowerCase(Locale.ROOT).startsWith(lowerPrefix)) {
+                seen.add(item);
+            }
+        }
+        return new ArrayList<>(seen);
     }
 
     private static void fleetNotify(Platform platform, String[] args) {
@@ -343,19 +677,34 @@ public final class AeroCommandService {
         }
         final String playerName = args[1].trim();
         Map<String, String> kv = parseKeyValues(args, 2);
-        final String serverKey = firstNonBlank(kv.get("server"), kv.get("serverid"), kv.get("servername"));
-        final String groupKey = firstNonBlank(kv.get("group"), kv.get("groupid"), kv.get("groupname"));
-        final boolean hasServer = Strings.isNotBlank(serverKey);
-        final boolean hasGroup = Strings.isNotBlank(groupKey);
+        String serverKey = firstNonBlank(kv.get("server"), kv.get("serverid"), kv.get("servername"));
+        String groupKey = firstNonBlank(kv.get("group"), kv.get("groupid"), kv.get("groupname"));
+        for (int i = 2; i < args.length; i++) {
+            String sVal = MassTransferPlanner.extractPrefixedValue(args[i], "server");
+            if (Strings.isNotBlank(sVal) && Strings.isBlank(serverKey)) {
+                serverKey = sVal;
+            }
+            String gVal = MassTransferPlanner.extractPrefixedValue(args[i], "group");
+            if (Strings.isNotBlank(gVal) && Strings.isBlank(groupKey)) {
+                groupKey = gVal;
+            }
+        }
+        final String resolvedServerKey = serverKey;
+        final String resolvedGroupKey = groupKey;
+        final boolean hasServer = Strings.isNotBlank(resolvedServerKey);
+        final boolean hasGroup = Strings.isNotBlank(resolvedGroupKey);
         if (hasServer == hasGroup) {
             platform.send(AeroCommandMessages.transferUsage(platform.isProxy()));
             return;
         }
-        final String targetLabel = hasServer ? serverKey : groupKey;
+        final String targetLabel = hasServer ? resolvedServerKey : resolvedGroupKey;
         platform.runAsync(() -> {
             boolean ok;
             try {
-                ok = platform.transferPlayer(playerName, hasServer ? serverKey : null, hasGroup ? groupKey : null);
+                ok = platform.transferPlayer(
+                        playerName,
+                        hasServer ? resolvedServerKey : null,
+                        hasGroup ? resolvedGroupKey : null);
             } catch (RuntimeException e) {
                 ok = false;
             }
@@ -367,6 +716,92 @@ public final class AeroCommandService {
                     platform.send(AeroCommandMessages.transferFailed(playerName));
                 }
             });
+        });
+    }
+
+    private static void send(Platform platform, String[] args) {
+        if (args.length < 3 || Strings.isBlank(args[1]) || Strings.isBlank(args[2])) {
+            platform.send(AeroCommandMessages.sendUsage(platform.isProxy()));
+            return;
+        }
+        final String source = args[1].trim();
+        final String target = args[2].trim();
+        String lowerSource = source.toLowerCase(Locale.ROOT);
+        if (!"all".equals(lowerSource)
+                && MassTransferPlanner.extractPrefixedValue(source, "server") == null
+                && MassTransferPlanner.extractPrefixedValue(source, "group") == null) {
+            platform.send(AeroCommandMessages.sendUsage(platform.isProxy()));
+            return;
+        }
+        platform.runAsync(() -> {
+            ActionResult result;
+            try {
+                result = platform.sendPlayers(source, target);
+            } catch (RuntimeException e) {
+                result = ActionResult.error("Send failed: " + e.getMessage());
+            }
+            final ActionResult finalResult = result == null
+                    ? ActionResult.error("Send failed.")
+                    : result;
+            platform.runSync(() -> platform.send(
+                    finalResult.isOk()
+                            ? AeroCommandStyle.success(finalResult.message())
+                            : AeroCommandStyle.error(finalResult.message())));
+        });
+    }
+
+    private static void drain(Platform platform, String[] args) {
+        final DrainCommandArgs.DrainRequest request = DrainCommandArgs.parseDrain(args, platform.isProxy());
+        if (!request.isValid()) {
+            if (Strings.isNotBlank(request.error())) {
+                platform.send(AeroCommandStyle.error(request.error()));
+            } else {
+                platform.send(AeroCommandMessages.drainUsage(platform.isProxy()));
+            }
+            return;
+        }
+        platform.runAsync(() -> {
+            ActionResult result;
+            try {
+                result = platform.drainTarget(request);
+            } catch (RuntimeException e) {
+                result = ActionResult.error("Drain failed: " + e.getMessage());
+            }
+            final ActionResult finalResult = result == null
+                    ? ActionResult.error("Drain failed.")
+                    : result;
+            platform.runSync(() -> platform.send(
+                    finalResult.isOk()
+                            ? AeroCommandStyle.success(finalResult.message())
+                            : AeroCommandStyle.error(finalResult.message())));
+        });
+    }
+
+    private static void maintenance(Platform platform, String[] args) {
+        final DrainCommandArgs.MaintenanceRequest request =
+                DrainCommandArgs.parseMaintenance(args, platform.isProxy());
+        if (!request.isValid()) {
+            if (Strings.isNotBlank(request.error())) {
+                platform.send(AeroCommandStyle.error(request.error()));
+            } else {
+                platform.send(AeroCommandMessages.maintenanceUsage(platform.isProxy()));
+            }
+            return;
+        }
+        platform.runAsync(() -> {
+            ActionResult result;
+            try {
+                result = platform.setMaintenance(request);
+            } catch (RuntimeException e) {
+                result = ActionResult.error("Maintenance failed: " + e.getMessage());
+            }
+            final ActionResult finalResult = result == null
+                    ? ActionResult.error("Maintenance failed.")
+                    : result;
+            platform.runSync(() -> platform.send(
+                    finalResult.isOk()
+                            ? AeroCommandStyle.success(finalResult.message())
+                            : AeroCommandStyle.error(finalResult.message())));
         });
     }
 

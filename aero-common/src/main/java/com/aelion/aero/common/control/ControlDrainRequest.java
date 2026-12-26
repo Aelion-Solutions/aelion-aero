@@ -13,6 +13,7 @@ public final class ControlDrainRequest {
     private String targetGroup;
     private String targetServer;
     private String server;
+    private String reason;
     private String message;
     private String kickMessage;
     private Boolean broadcastTitle;
@@ -66,6 +67,14 @@ public final class ControlDrainRequest {
 
     public void setServer(String server) {
         this.server = server;
+    }
+
+    public String getReason() {
+        return reason;
+    }
+
+    public void setReason(String reason) {
+        this.reason = reason;
     }
 
     public String getMessage() {

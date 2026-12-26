@@ -15,6 +15,8 @@ public final class SelfStatusRequest {
     private Double mspt;
     private Boolean draining;
     private Boolean joinable;
+    private Boolean localJoinable;
+    private String customState;
     private Long heapUsedMb;
     private Long heapMaxMb;
 
@@ -81,6 +83,22 @@ public final class SelfStatusRequest {
 
     public void setJoinable(Boolean joinable) {
         this.joinable = joinable;
+    }
+
+    public Boolean getLocalJoinable() {
+        return localJoinable;
+    }
+
+    public void setLocalJoinable(Boolean localJoinable) {
+        this.localJoinable = localJoinable;
+    }
+
+    public String getCustomState() {
+        return customState;
+    }
+
+    public void setCustomState(String customState) {
+        this.customState = customState;
     }
 
     public Long getHeapUsedMb() {

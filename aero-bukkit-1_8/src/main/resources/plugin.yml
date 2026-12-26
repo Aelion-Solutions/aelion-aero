@@ -9,17 +9,29 @@ commands:
   aes:
     description: Aelion Aero server commands
     permission: aelion.aero.info
-    usage: /aes <help|info|reload|ping|servers>
+    usage: /aes <help|info|status|reload|ping|servers|kick|transfer|send|drain|maintenance>
 
 permissions:
   aelion.aero.info:
     description: View Aelion Aero status
     default: op
+  aelion.aero.send:
+    description: Mass-transfer players across servers or groups
+    default: op
+    children:
+      aelion.aero.info: true
+  aelion.aero.drain:
+    description: Start or cancel graceful drain and maintenance toggles
+    default: op
+    children:
+      aelion.aero.info: true
   aelion.aero.admin:
     description: Reload config and admin actions
     default: op
     children:
       aelion.aero.info: true
+      aelion.aero.send: true
+      aelion.aero.drain: true
   aelion.aero.create:
     description: Create servers/groups via panel (reserved)
     default: op
