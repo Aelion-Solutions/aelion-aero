@@ -5,6 +5,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Single daemon thread for Aero panel I/O (fleet refresh, self-status).
@@ -13,9 +16,17 @@ import java.util.concurrent.TimeUnit;
  */
 public final class AeroIo implements Closeable {
 
+    private static final Logger FALLBACK_LOGGER = Logger.getLogger(AeroIo.class.getName());
+
     private final ScheduledThreadPoolExecutor executor;
+    private final BiConsumer<String, Throwable> errorLogger;
 
     public AeroIo() {
+        this(null);
+    }
+
+    public AeroIo(BiConsumer<String, Throwable> errorLogger) {
+        this.errorLogger = errorLogger;
         this.executor = new ScheduledThreadPoolExecutor(1, r -> {
             Thread t = new Thread(r, "aero-io");
             t.setDaemon(true);
@@ -32,7 +43,7 @@ public final class AeroIo implements Closeable {
 
     /**
      * Run {@code task} after {@code initialDelay}, then {@code period} after each completion.
-     * Exceptions inside {@code task} are swallowed so the schedule keeps running.
+     * Unexpected exceptions are logged so the schedule keeps running without silently swallowing faults.
      */
     public ScheduledFuture<?> scheduleWithFixedDelay(
             final Runnable task,
@@ -45,8 +56,14 @@ public final class AeroIo implements Closeable {
             public void run() {
                 try {
                     task.run();
-                } catch (RuntimeException ignored) {
-                    // keep aero-io alive
+                } catch (VirtualMachineError fatal) {
+                    throw fatal;
+                } catch (Throwable t) {
+                    if (errorLogger != null) {
+                        errorLogger.accept("Uncaught error on aero-io task", t);
+                    } else {
+                        FALLBACK_LOGGER.log(Level.WARNING, "Uncaught error on aero-io task", t);
+                    }
                 }
             }
         }, initialDelay, period, unit);

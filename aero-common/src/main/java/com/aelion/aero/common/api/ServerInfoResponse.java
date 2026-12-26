@@ -15,6 +15,7 @@ public final class ServerInfoResponse {
     private String groupId;
     private String groupName;
     private boolean joinable;
+    private Boolean draining;
     private String proxyName;
     private String motd;
 
@@ -96,6 +97,14 @@ public final class ServerInfoResponse {
 
     public void setJoinable(boolean joinable) {
         this.joinable = joinable;
+    }
+
+    public boolean isDraining() {
+        return Boolean.TRUE.equals(draining);
+    }
+
+    public void setDraining(Boolean draining) {
+        this.draining = draining;
     }
 
     public String getProxyName() {

@@ -3,15 +3,21 @@ package com.aelion.aero.bungee;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ConnectionTactics;
+import com.aelion.aero.common.util.Strings;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 import net.md_5.bungee.api.ProxyServer;
@@ -20,7 +26,7 @@ import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
 
 /**
- * Applies full-replace backend registries to the live Bungee server map.
+ * Applies full-replace backend registries to the live Bungee server map safely.
  */
 final class BackendRegistryService {
 
@@ -32,6 +38,9 @@ final class BackendRegistryService {
     private final AtomicReference<BackendRegistry> lastApplied =
             new AtomicReference<>(new BackendRegistry());
     private final ConnectionTactics.RoundRobinState roundRobin = new ConnectionTactics.RoundRobinState();
+    private final Set<String> drainingBackends = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean proxyDraining = new AtomicBoolean(false);
+    private final Object applyLock = new Object();
 
     BackendRegistryService(ProxyServer proxy, Logger logger) {
         this.proxy = proxy;
@@ -42,130 +51,334 @@ final class BackendRegistryService {
         return lastApplied.get();
     }
 
-    Optional<ServerInfo> resolveInitialServer(String excludeName) {
-        BackendRegistry registry = lastApplied.get();
-        List<ConnectionTactics.Candidate> candidates = ConnectionTactics.candidatesFrom(
-                registry.validBackends(),
-                name -> {
-                    ServerInfo info = proxy.getServerInfo(sanitizeName(name));
-                    return info == null ? -1 : info.getPlayers().size();
-                }
-        );
-        List<ConnectionTactics.Candidate> registered = new ArrayList<>();
+    boolean isProxyDraining() {
+        return proxyDraining.get();
+    }
+
+    void setProxyDraining(boolean draining) {
+        proxyDraining.set(draining);
+    }
+
+    void setBackendDraining(String name, boolean draining) {
+        String s = sanitizeName(name);
+        if (s.isEmpty()) {
+            return;
+        }
+        if (draining) {
+            drainingBackends.add(s);
+        } else {
+            drainingBackends.remove(s);
+        }
+    }
+
+    Optional<ServerInfo> resolveGroupTarget(
+            String groupKey,
+            Set<String> excludeNames,
+            Map<String, Integer> virtualAdded
+    ) {
+        if (Strings.isBlank(groupKey)) {
+            return Optional.empty();
+        }
+        String needle = groupKey.trim();
+        Set<String> excluded = normalizeExcludes(excludeNames);
+        List<ConnectionTactics.Candidate> candidates = buildRegisteredCandidates(virtualAdded);
+        List<ConnectionTactics.Candidate> matching = new ArrayList<>();
+        String strategy = "balance";
         for (ConnectionTactics.Candidate c : candidates) {
             String name = sanitizeName(c.name());
-            if (name.isEmpty()) {
+            if (name.isEmpty() || excluded.contains(name) || drainingBackends.contains(name)) {
                 continue;
             }
-            if (proxy.getServerInfo(name) != null) {
-                registered.add(c);
+            if (needle.equalsIgnoreCase(c.groupId())) {
+                matching.add(c);
+                if (Strings.isNotBlank(c.playerDistribution())) {
+                    strategy = c.playerDistribution();
+                }
             }
         }
-        String picked = ConnectionTactics.pickInitialServer(registered, excludeName, roundRobin);
+        if (matching.isEmpty()) {
+            return Optional.empty();
+        }
+        ConnectionTactics.Candidate picked = ConnectionTactics.pickMember(
+                matching, strategy, needle, roundRobin, ThreadLocalRandom.current());
+        if (picked == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(proxy.getServerInfo(sanitizeName(picked.name())));
+    }
+
+    Optional<ServerInfo> resolveInitialServer(String excludeName) {
+        Set<String> excluded = Strings.isBlank(excludeName)
+                ? Collections.emptySet()
+                : Collections.singleton(sanitizeName(excludeName));
+        return resolveInitialServer(excluded, Collections.emptyMap());
+    }
+
+    Optional<ServerInfo> resolveInitialServer(
+            Set<String> excludeNames,
+            Map<String, Integer> virtualAdded
+    ) {
+        Set<String> excluded = new HashSet<>(normalizeExcludes(excludeNames));
+        excluded.addAll(drainingBackends);
+
+        List<ConnectionTactics.Candidate> registered = buildRegisteredCandidates(virtualAdded);
+        String picked = ConnectionTactics.pickInitialServerExcluding(registered, excluded, roundRobin);
         if (picked != null) {
             ServerInfo info = proxy.getServerInfo(sanitizeName(picked));
             if (info != null) {
                 return Optional.of(info);
             }
         }
-        String exclude = excludeName == null ? "" : sanitizeName(excludeName);
-        for (ServerInfo info : proxy.getServers().values()) {
+        for (ServerInfo info : snapshotServers().values()) {
             String name = sanitizeName(info.getName());
-            if (!name.isEmpty() && !name.equals(exclude)) {
+            if (!name.isEmpty() && !excluded.contains(name)) {
                 return Optional.of(info);
             }
         }
         return Optional.empty();
     }
 
-    synchronized ApplyResult apply(BackendRegistry registry) {
+    private List<ConnectionTactics.Candidate> buildRegisteredCandidates(Map<String, Integer> virtualAdded) {
+        BackendRegistry registry = lastApplied.get();
+        Map<String, ServerInfo> serverSnapshot = snapshotServers();
+        List<ConnectionTactics.Candidate> candidates = ConnectionTactics.candidatesFrom(
+                registry.validBackends(),
+                name -> {
+                    String s = sanitizeName(name);
+                    ServerInfo info = findInSnapshot(serverSnapshot, s);
+                    if (info == null) {
+                        return -1;
+                    }
+                    int live = info.getPlayers().size();
+                    int extra = virtualAdded == null ? 0 : virtualAdded.getOrDefault(s, 0);
+                    return live + extra;
+                }
+        );
+        List<ConnectionTactics.Candidate> registered = new ArrayList<>();
+        for (ConnectionTactics.Candidate c : candidates) {
+            String name = sanitizeName(c.name());
+            if (!name.isEmpty() && findInSnapshot(serverSnapshot, name) != null) {
+                registered.add(c);
+            }
+        }
+        return registered;
+    }
+
+    private Map<String, ServerInfo> snapshotServers() {
+        return proxy.getServersCopy();
+    }
+
+    private static ServerInfo findInSnapshot(Map<String, ServerInfo> snapshot, String sanitizedName) {
+        ServerInfo direct = snapshot.get(sanitizedName);
+        if (direct != null) {
+            return direct;
+        }
+        for (ServerInfo info : snapshot.values()) {
+            if (sanitizeName(info.getName()).equals(sanitizedName)) {
+                return info;
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("deprecation")
+    ApplyResult apply(BackendRegistry registry) {
         BackendRegistry desired = registry == null ? new BackendRegistry() : registry;
-        Map<String, BackendEntry> desiredByName = new HashMap<>();
+        // Pre-parse addresses BEFORE acquiring locks so DNS resolution never blocks under synchronized.
+        Map<String, ParsedBackend> parsedByName = new LinkedHashMap<>();
         for (BackendEntry entry : desired.validBackends()) {
             String name = sanitizeName(entry.getName());
             if (name.isEmpty()) {
                 continue;
             }
-            desiredByName.put(name, entry);
-        }
-
-        int registered = 0;
-        int updated = 0;
-        int removed = 0;
-        Map<String, ServerInfo> servers = proxy.getServers();
-
-        for (Map.Entry<String, BackendEntry> desiredEntry : desiredByName.entrySet()) {
-            String name = desiredEntry.getKey();
-            BackendEntry entry = desiredEntry.getValue();
             InetSocketAddress address = parseAddress(entry.getAddress());
             if (address == null) {
                 logger.warning("Skipping backend " + name + " — invalid address " + entry.getAddress());
                 continue;
             }
+            parsedByName.put(name, new ParsedBackend(entry, address));
+        }
 
-            ServerInfo existing = servers.get(name);
-            ServerInfo neu = proxy.constructServerInfo(name, address, "&1" + name, false);
-            if (existing != null) {
-                if (existing.getAddress().equals(address)) {
-                    continue;
+        synchronized (applyLock) {
+            int registered = 0;
+            int updated = 0;
+            int removed = 0;
+            List<BackendEntry> appliedEntries = new ArrayList<>(parsedByName.size());
+            Map<String, ServerInfo> servers = proxy.getServers();
+            List<Map.Entry<List<ProxiedPlayer>, ServerInfo>> pendingReconnects = new ArrayList<>();
+
+            synchronized (servers) {
+                for (Map.Entry<String, ParsedBackend> desiredEntry : parsedByName.entrySet()) {
+                    String name = desiredEntry.getKey();
+                    BackendEntry entry = desiredEntry.getValue().entry;
+                    InetSocketAddress address = desiredEntry.getValue().address;
+                    appliedEntries.add(entry);
+
+                    if (entry.isDraining()) {
+                        drainingBackends.add(name);
+                    } else {
+                        drainingBackends.remove(name);
+                    }
+
+                    ServerInfo existing = servers.get(name);
+                    ServerInfo neu = proxy.constructServerInfo(name, address, "&1" + name, false);
+                    if (existing != null) {
+                        if (existing.getSocketAddress().equals(address)) {
+                            continue;
+                        }
+                        List<ProxiedPlayer> movers = new ArrayList<>(existing.getPlayers());
+                        servers.remove(name);
+                        servers.put(name, neu);
+                        if (!movers.isEmpty()) {
+                            pendingReconnects.add(Map.entry(movers, neu));
+                        }
+                        updated++;
+                    } else {
+                        servers.put(name, neu);
+                        registered++;
+                    }
                 }
-                List<ProxiedPlayer> movers = new ArrayList<>(existing.getPlayers());
-                servers.remove(name);
-                servers.put(name, neu);
-                for (ProxiedPlayer player : movers) {
+            }
+
+            for (Map.Entry<List<ProxiedPlayer>, ServerInfo> move : pendingReconnects) {
+                for (ProxiedPlayer player : move.getKey()) {
                     player.sendMessage(TextComponent.fromLegacy(SERVER_OFFLINE));
-                    player.connect(neu);
+                    player.connect(move.getValue());
                 }
-                updated++;
-            } else {
-                servers.put(name, neu);
-                registered++;
             }
-        }
 
-        lastApplied.set(new BackendRegistry(new ArrayList<>(desiredByName.values())));
+            // Only store successfully parsed/applied entries in lastApplied.
+            lastApplied.set(new BackendRegistry(appliedEntries));
 
-        List<String> toRemove = new ArrayList<>();
-        for (String name : new HashSet<>(servers.keySet())) {
-            if (!desiredByName.containsKey(sanitizeName(name))) {
-                toRemove.add(name);
+            List<Map.Entry<String, ServerInfo>> toRemove = new ArrayList<>();
+            Set<String> removingNames = new HashSet<>();
+            synchronized (servers) {
+                for (String name : new HashSet<>(servers.keySet())) {
+                    String sanitized = sanitizeName(name);
+                    if (!parsedByName.containsKey(sanitized)) {
+                        ServerInfo leaving = servers.get(name);
+                        if (leaving != null) {
+                            toRemove.add(Map.entry(name, leaving));
+                        }
+                        removingNames.add(sanitized);
+                    }
+                }
             }
-        }
-        for (String name : toRemove) {
-            ServerInfo leaving = servers.get(name);
-            if (leaving != null) {
-                evacuatePlayers(leaving, sanitizeName(name));
-            }
-            servers.remove(name);
-            removed++;
-        }
 
-        logger.info("Applied backend registry: +" + registered + " ~" + updated + " -" + removed
-                + " (total " + desiredByName.size() + ")");
-        return new ApplyResult(registered, updated, removed, desiredByName.size());
+            // Exclude ALL toRemove servers before choosing evacuation targets, spreading load per player.
+            Map<String, Integer> virtualAdded = new HashMap<>();
+            for (Map.Entry<String, ServerInfo> item : toRemove) {
+                String rawName = item.getKey();
+                String sanitized = sanitizeName(rawName);
+                evacuatePlayers(item.getValue(), sanitized, removingNames, virtualAdded, null, null, NO_LOBBY);
+                synchronized (servers) {
+                    servers.remove(rawName);
+                }
+                drainingBackends.remove(sanitized);
+                removed++;
+            }
+
+            logger.info("Applied backend registry: +" + registered + " ~" + updated + " -" + removed
+                    + " (total " + appliedEntries.size() + ")");
+            return new ApplyResult(registered, updated, removed, appliedEntries.size());
+        }
     }
 
-    private void evacuatePlayers(ServerInfo leaving, String leavingName) {
+    int evacuateServerForDrain(
+            String serverName,
+            String targetServer,
+            String targetGroup,
+            String kickReason
+    ) {
+        String sanitized = sanitizeName(serverName);
+        ServerInfo leaving = proxy.getServerInfo(sanitized);
+        if (leaving == null) {
+            return 0;
+        }
+        String disconnect = Strings.isBlank(kickReason) ? NO_LOBBY : kickReason;
+        Map<String, Integer> virtualAdded = new HashMap<>();
+        return evacuatePlayers(
+                leaving,
+                sanitized,
+                Collections.singleton(sanitized),
+                virtualAdded,
+                targetServer,
+                targetGroup,
+                disconnect);
+    }
+
+    private int evacuatePlayers(
+            ServerInfo leaving,
+            String leavingName,
+            Set<String> excludedNames,
+            Map<String, Integer> virtualAdded,
+            String explicitTargetServer,
+            String explicitTargetGroup,
+            String disconnectMsg
+    ) {
         Set<ProxiedPlayer> players = new HashSet<>(leaving.getPlayers());
         if (players.isEmpty()) {
-            return;
+            return 0;
         }
-        Optional<ServerInfo> target = resolveInitialServer(leavingName);
-        if (target.isPresent()) {
-            ServerInfo lobby = target.get();
-            logger.info("Evacuating " + players.size() + " player(s) from " + leavingName
-                    + " → " + lobby.getName());
-            for (ProxiedPlayer player : players) {
-                player.sendMessage(TextComponent.fromLegacy(SERVER_OFFLINE));
-                player.connect(lobby);
-            }
-            return;
-        }
-        logger.warning("No lobby/try target while removing " + leavingName
-                + "; disconnecting " + players.size() + " player(s)");
+        int moved = 0;
+        int disconnected = 0;
         for (ProxiedPlayer player : players) {
-            player.disconnect(TextComponent.fromLegacy(NO_LOBBY));
+            Optional<ServerInfo> target = pickEvacuationTarget(
+                    excludedNames, virtualAdded, explicitTargetServer, explicitTargetGroup);
+            if (target.isPresent()) {
+                ServerInfo dest = target.get();
+                String destName = sanitizeName(dest.getName());
+                virtualAdded.merge(destName, 1, Integer::sum);
+                moved++;
+                player.sendMessage(TextComponent.fromLegacy(SERVER_OFFLINE));
+                player.connect(dest);
+            } else {
+                disconnected++;
+                player.disconnect(TextComponent.fromLegacy(disconnectMsg));
+            }
         }
+        logger.info("Evacuated " + players.size() + " player(s) from " + leavingName
+                + " (transferred=" + moved + ", disconnected=" + disconnected + ")");
+        return moved;
+    }
+
+    private Optional<ServerInfo> pickEvacuationTarget(
+            Set<String> excludedNames,
+            Map<String, Integer> virtualAdded,
+            String explicitTargetServer,
+            String explicitTargetGroup
+    ) {
+        if (Strings.isNotBlank(explicitTargetServer)) {
+            String targetName = sanitizeName(explicitTargetServer);
+            if (!excludedNames.contains(targetName)) {
+                ServerInfo server = proxy.getServerInfo(targetName);
+                if (server != null) {
+                    return Optional.of(server);
+                }
+            }
+        }
+        if (Strings.isNotBlank(explicitTargetGroup)) {
+            Optional<ServerInfo> groupTarget =
+                    resolveGroupTarget(explicitTargetGroup, excludedNames, virtualAdded);
+            if (groupTarget.isPresent()) {
+                return groupTarget;
+            }
+        }
+        return resolveInitialServer(excludedNames, virtualAdded);
+    }
+
+    private static Set<String> normalizeExcludes(Set<String> names) {
+        if (names == null || names.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> out = new HashSet<>(names.size());
+        for (String name : names) {
+            String s = sanitizeName(name);
+            if (!s.isEmpty()) {
+                out.add(s);
+            }
+        }
+        return out;
     }
 
     static String sanitizeName(String name) {
@@ -194,6 +407,9 @@ final class BackendRegistryService {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    private record ParsedBackend(BackendEntry entry, InetSocketAddress address) {
     }
 
     record ApplyResult(int registered, int updated, int removed, int total) {

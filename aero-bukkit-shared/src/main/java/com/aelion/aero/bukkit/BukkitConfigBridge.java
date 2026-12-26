@@ -52,6 +52,22 @@ public final class BukkitConfigBridge {
             controlMap.put("token", control.getString("token", ""));
         }
         root.put("control", controlMap);
+        ConfigurationSection api = config.getConfigurationSection("api");
+        if (api != null) {
+            ConfigurationSection whitelist = api.getConfigurationSection("whitelist");
+            if (whitelist != null) {
+                Map<String, Object> wlMap = new HashMap<>();
+                wlMap.put("enabled", whitelist.getBoolean("enabled", false));
+                wlMap.put("mode", whitelist.getString("mode", "enforce"));
+                wlMap.put("allow-read-without-whitelist",
+                        whitelist.getBoolean("allow-read-without-whitelist", false));
+                wlMap.put("allowed-plugins", whitelist.getStringList("allowed-plugins"));
+                wlMap.put("allowed-packages", whitelist.getStringList("allowed-packages"));
+                Map<String, Object> apiMap = new HashMap<>();
+                apiMap.put("whitelist", wlMap);
+                root.put("api", apiMap);
+            }
+        }
         return root;
     }
 }

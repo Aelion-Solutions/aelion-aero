@@ -81,6 +81,71 @@ class ConnectionTacticsTest {
         assertNull(ConnectionTactics.pickInitialServer(Collections.<ConnectionTactics.Candidate>emptyList(), null, null));
     }
 
+    @Test
+    void candidatesFromEnforcesLiveCapacityEvenWhenJoinableTrueAndRespectsDraining() {
+        BackendEntry full = new BackendEntry("lobby-1", "127.0.0.1:25565", ProxyBackendRole.LOBBY);
+        full.setGroupId("grp-a");
+        full.setMaxPlayers(10);
+        full.setJoinable(true);
+
+        BackendEntry draining = new BackendEntry("lobby-2", "127.0.0.1:25566", ProxyBackendRole.LOBBY);
+        draining.setGroupId("grp-a");
+        draining.setMaxPlayers(10);
+        draining.setJoinable(true);
+        draining.setDraining(true);
+
+        BackendEntry healthy = new BackendEntry("lobby-3", "127.0.0.1:25567", ProxyBackendRole.LOBBY);
+        healthy.setGroupId("grp-a");
+        healthy.setMaxPlayers(10);
+        healthy.setJoinable(true);
+
+        List<ConnectionTactics.Candidate> candidates = ConnectionTactics.candidatesFrom(
+                Arrays.asList(full, draining, healthy),
+                name -> "lobby-1".equals(name) ? 10 : 2
+        );
+        assertEquals(3, candidates.size());
+        assertEquals(false, candidates.get(0).joinable());
+        assertEquals(false, candidates.get(1).joinable());
+        assertEquals(true, candidates.get(2).joinable());
+        assertEquals("lobby-3", ConnectionTactics.pickInitialServer(candidates, null, null, new Random(1)));
+    }
+
+    @Test
+    void pickInitialSpillsAcrossLobbyGroupsAndTryBeforeOverflow() {
+        List<ConnectionTactics.Candidate> spillToGroupB = Arrays.asList(
+                new ConnectionTactics.Candidate(
+                        "lobby-a1", "grp-a", "balance", 20, 20, false, true, ProxyBackendRole.LOBBY),
+                new ConnectionTactics.Candidate(
+                        "lobby-b1", "grp-b", "balance", 3, 20, true, true, ProxyBackendRole.LOBBY)
+        );
+        assertEquals("lobby-b1",
+                ConnectionTactics.pickInitialServer(spillToGroupB, null, null, new Random(1)));
+
+        List<ConnectionTactics.Candidate> spillToTry = Arrays.asList(
+                new ConnectionTactics.Candidate(
+                        "lobby-a1", "grp-a", "balance", 20, 20, false, true, ProxyBackendRole.LOBBY),
+                new ConnectionTactics.Candidate(
+                        "try-1", "grp-try", "balance", 1, 20, true, true, ProxyBackendRole.TRY)
+        );
+        assertEquals("try-1",
+                ConnectionTactics.pickInitialServer(spillToTry, null, null, new Random(1)));
+    }
+
+    @Test
+    void pickInitialExcludesAllDyingServersInSet() {
+        List<ConnectionTactics.Candidate> candidates = Arrays.asList(
+                new ConnectionTactics.Candidate(
+                        "lobby-1", "grp", "balance", 0, 20, true, true, ProxyBackendRole.LOBBY),
+                new ConnectionTactics.Candidate(
+                        "lobby-2", "grp", "balance", 1, 20, true, true, ProxyBackendRole.LOBBY),
+                new ConnectionTactics.Candidate(
+                        "lobby-3", "grp", "balance", 5, 20, true, true, ProxyBackendRole.LOBBY)
+        );
+        java.util.Set<String> removing = new java.util.HashSet<String>(Arrays.asList("lobby-1", "lobby-2"));
+        assertEquals("lobby-3",
+                ConnectionTactics.pickInitialServerExcluding(candidates, removing, null, new Random(1)));
+    }
+
     private static ConnectionTactics.Candidate candidate(String name, int players) {
         return new ConnectionTactics.Candidate(
                 name, "g1", "balance", players, 20, true, true, ProxyBackendRole.LOBBY);

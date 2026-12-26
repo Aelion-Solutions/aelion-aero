@@ -4,9 +4,12 @@ import com.aelion.aero.common.ControlApi;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
+import com.aelion.aero.common.control.ControlDrainRequest;
+import com.aelion.aero.common.control.ControlDrainResponse;
 import com.aelion.aero.common.control.ControlFleetNotifyRequest;
 import com.aelion.aero.common.control.ControlFleetNotifyResponse;
 import com.aelion.aero.common.control.ControlHealthResponse;
+import com.aelion.aero.common.control.ControlHttpUtil;
 import com.aelion.aero.common.control.ControlKickRequest;
 import com.aelion.aero.common.control.ControlPlayerActionResponse;
 import com.aelion.aero.common.control.ControlPlayerEntry;
@@ -23,19 +26,28 @@ import com.sun.net.httpserver.HttpServer;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
+import com.velocitypowered.api.scheduler.ScheduledTask;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.title.Title;
 import org.slf4j.Logger;
 
 /**
@@ -43,12 +55,19 @@ import org.slf4j.Logger;
  */
 final class ControlHttpServer {
 
+    private static final int DEFAULT_DRAIN_COUNTDOWN = 10;
+    private static final String DEFAULT_DRAIN_TEMPLATE =
+            "Server draining in {seconds}s — transferring you shortly...";
+
     private final Logger logger;
     private final ProxyServer proxy;
     private final AeroVelocityPlugin plugin;
     private final BackendRegistryService registryService;
     private final AtomicBoolean shutdownRequested = new AtomicBoolean(false);
+    private final Map<String, ScheduledTask> activeDrainTasks = new ConcurrentHashMap<>();
+    private final AtomicInteger proxyDrainRemaining = new AtomicInteger(0);
     private HttpServer server;
+    private ExecutorService executor;
 
     ControlHttpServer(
             Logger logger,
@@ -75,21 +94,33 @@ final class ControlHttpServer {
         }
 
         InetSocketAddress address = new InetSocketAddress(control.bind(), control.port());
-        server = HttpServer.create(address, 0);
+        HttpServer created = HttpServer.create(address, 0);
+        ExecutorService pool = ControlHttpUtil.newControlExecutor();
         String expectedToken = control.token();
 
-        server.createContext(ControlApi.HEALTH_PATH, exchange -> {
+        created.createContext(ControlApi.HEALTH_PATH, exchange -> {
             if (!authorize(exchange, expectedToken)) {
                 return;
             }
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                send(exchange, 405, "{\"error\":\"method not allowed\"}");
+                sendError(exchange, 405, "method not allowed");
                 return;
             }
-            sendJson(exchange, 200, ControlHealthResponse.ok());
+            sendJson(exchange, 200, buildStatusResponse());
         });
 
-        server.createContext(ControlApi.BACKENDS_PATH, exchange -> {
+        created.createContext(ControlApi.STATUS_PATH, exchange -> {
+            if (!authorize(exchange, expectedToken)) {
+                return;
+            }
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendError(exchange, 405, "method not allowed");
+                return;
+            }
+            sendJson(exchange, 200, buildStatusResponse());
+        });
+
+        created.createContext(ControlApi.BACKENDS_PATH, exchange -> {
             if (!authorize(exchange, expectedToken)) {
                 return;
             }
@@ -99,88 +130,296 @@ final class ControlHttpServer {
                 return;
             }
             if ("PUT".equalsIgnoreCase(method)) {
-                try (InputStream in = exchange.getRequestBody()) {
-                    BackendRegistry body = AeroJson.mapper().readValue(in, BackendRegistry.class);
+                try {
+                    byte[] bodyBytes = readBody(exchange);
+                    BackendRegistry body = AeroJson.mapper().readValue(bodyBytes, BackendRegistry.class);
                     BackendRegistryService.ApplyResult result = registryService.apply(body);
-                    send(exchange, 200, AeroJson.mapper().writeValueAsString(result));
+                    sendJson(exchange, 200, result);
+                } catch (ControlHttpUtil.PayloadTooLargeException e) {
+                    sendError(exchange, 413, "payload too large");
                 } catch (Exception e) {
                     logger.warn("Failed to apply backends: {}", e.getMessage());
-                    send(exchange, 400, "{\"error\":\"invalid backends payload\"}");
+                    sendError(exchange, 400, "invalid backends payload");
                 }
                 return;
             }
-            send(exchange, 405, "{\"error\":\"method not allowed\"}");
+            sendError(exchange, 405, "method not allowed");
         });
 
-        server.createContext(ControlApi.SHUTDOWN_PATH, exchange -> {
+        created.createContext(ControlApi.DRAIN_PATH, exchange -> {
+            if (!authorize(exchange, expectedToken)) {
+                return;
+            }
+            String method = exchange.getRequestMethod();
+            if ("GET".equalsIgnoreCase(method)) {
+                sendJson(exchange, 200, ControlDrainResponse.of(
+                        registryService.isProxyDraining(),
+                        proxy.getPlayerCount(),
+                        registryService.isProxyDraining() ? proxyDrainRemaining.get() : 0,
+                        null,
+                        registryService.isProxyDraining() ? "draining" : "idle"));
+                return;
+            }
+            if ("POST".equalsIgnoreCase(method)) {
+                handleDrain(exchange);
+                return;
+            }
+            sendError(exchange, 405, "method not allowed");
+        });
+
+        created.createContext(ControlApi.SHUTDOWN_PATH, exchange -> {
             if (!authorize(exchange, expectedToken)) {
                 return;
             }
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                send(exchange, 405, "{\"error\":\"method not allowed\"}");
+                sendError(exchange, 405, "method not allowed");
                 return;
             }
             sendJson(exchange, 202, ControlShutdownResponse.accepted());
             scheduleGracefulShutdown();
         });
 
-        server.createContext(ControlApi.PLAYERS_PATH, exchange -> {
+        created.createContext(ControlApi.PLAYERS_PATH, exchange -> {
             if (!authorize(exchange, expectedToken)) {
                 return;
             }
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-                send(exchange, 405, "{\"error\":\"method not allowed\"}");
+                sendError(exchange, 405, "method not allowed");
                 return;
             }
             handleListPlayers(exchange);
         });
 
-        server.createContext(ControlApi.PLAYERS_KICK_PATH, exchange -> {
+        created.createContext(ControlApi.PLAYERS_KICK_PATH, exchange -> {
             if (!authorize(exchange, expectedToken)) {
                 return;
             }
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                send(exchange, 405, "{\"error\":\"method not allowed\"}");
+                sendError(exchange, 405, "method not allowed");
                 return;
             }
             handleKick(exchange);
         });
 
-        server.createContext(ControlApi.PLAYERS_TRANSFER_PATH, exchange -> {
+        created.createContext(ControlApi.PLAYERS_TRANSFER_PATH, exchange -> {
             if (!authorize(exchange, expectedToken)) {
                 return;
             }
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                send(exchange, 405, "{\"error\":\"method not allowed\"}");
+                sendError(exchange, 405, "method not allowed");
                 return;
             }
             handleTransfer(exchange);
         });
 
-        server.createContext(ControlApi.FLEET_NOTIFY_PATH, exchange -> {
+        created.createContext(ControlApi.FLEET_NOTIFY_PATH, exchange -> {
             if (!authorize(exchange, expectedToken)) {
                 return;
             }
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                send(exchange, 405, "{\"error\":\"method not allowed\"}");
+                sendError(exchange, 405, "method not allowed");
                 return;
             }
             handleFleetNotify(exchange);
         });
 
-        server.setExecutor(Executors.newCachedThreadPool(r -> {
-            Thread t = new Thread(r, "aero-control");
-            t.setDaemon(true);
-            return t;
-        }));
-        server.start();
+        created.setExecutor(pool);
+        created.start();
+        this.server = created;
+        this.executor = pool;
         logger.info("Aero control API listening on {}:{}", control.bind(), control.port());
     }
 
     synchronized void stop() {
+        for (ScheduledTask task : activeDrainTasks.values()) {
+            task.cancel();
+        }
+        activeDrainTasks.clear();
         if (server != null) {
             server.stop(0);
             server = null;
+        }
+        if (executor != null) {
+            executor.shutdownNow();
+            executor = null;
+        }
+    }
+
+    private ControlHealthResponse buildStatusResponse() {
+        Runtime rt = Runtime.getRuntime();
+        long usedMb = Math.max(0L, (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L));
+        long maxMb = Math.max(0L, rt.maxMemory() / (1024L * 1024L));
+        return ControlHealthResponse.ok()
+                .withDraining(registryService.isProxyDraining())
+                .withPlayers(proxy.getPlayerCount(), proxy.getConfiguration().getShowMaxPlayers())
+                .withHeap(usedMb, maxMb);
+    }
+
+    private void handleDrain(HttpExchange exchange) throws IOException {
+        ControlDrainRequest req;
+        try {
+            byte[] body = readBody(exchange);
+            req = body.length == 0
+                    ? new ControlDrainRequest()
+                    : AeroJson.mapper().readValue(body, ControlDrainRequest.class);
+        } catch (ControlHttpUtil.PayloadTooLargeException e) {
+            sendError(exchange, 413, "payload too large");
+            return;
+        } catch (Exception e) {
+            sendError(exchange, 400, "invalid drain payload");
+            return;
+        }
+
+        String serverName = Strings.isBlank(req.getServer()) ? null : BackendRegistryService.sanitizeName(req.getServer());
+        String key = serverName == null ? "__proxy__" : serverName;
+        ScheduledTask existingTask = activeDrainTasks.remove(key);
+        if (existingTask != null) {
+            existingTask.cancel();
+        }
+
+        if (req.isCancel()) {
+            if (serverName != null) {
+                registryService.setBackendDraining(serverName, false);
+                int remaining = proxy.getServer(serverName)
+                        .map(s -> s.getPlayersConnected().size())
+                        .orElse(0);
+                sendJson(exchange, 200, ControlDrainResponse.of(false, remaining, 0, serverName, "drain cancelled"));
+            } else {
+                registryService.setProxyDraining(false);
+                proxyDrainRemaining.set(0);
+                sendJson(exchange, 200, ControlDrainResponse.of(false, proxy.getPlayerCount(), 0, null, "drain cancelled"));
+            }
+            return;
+        }
+
+        int countdown = req.countdownSecondsOrDefault(DEFAULT_DRAIN_COUNTDOWN);
+        String template = Strings.isBlank(req.getMessage()) ? DEFAULT_DRAIN_TEMPLATE : req.getMessage().trim();
+        String kickMessage = Strings.isBlank(req.getKickMessage()) ? "Server is restarting." : req.getKickMessage().trim();
+        boolean showTitle = req.shouldBroadcastTitle();
+        boolean shutdownAfter = req.shouldShutdownAfterDrain();
+
+        if (serverName != null) {
+            Optional<RegisteredServer> targetOpt = proxy.getServer(serverName);
+            if (targetOpt.isEmpty()) {
+                sendError(exchange, 404, "backend not registered: " + serverName);
+                return;
+            }
+            registryService.setBackendDraining(serverName, true);
+            int initialCount = targetOpt.get().getPlayersConnected().size();
+            if (countdown <= 0 || initialCount == 0) {
+                registryService.evacuateServerForDrain(
+                        serverName, req.getTargetServer(), req.getTargetGroup(), kickMessage);
+                int after = proxy.getServer(serverName).map(s -> s.getPlayersConnected().size()).orElse(0);
+                sendJson(exchange, 200, ControlDrainResponse.of(true, after, 0, serverName, "evacuated"));
+                return;
+            }
+            broadcastToPlayers(targetOpt.get().getPlayersConnected(), countdown, template, showTitle);
+            AtomicInteger left = new AtomicInteger(countdown);
+            ScheduledTask task = proxy.getScheduler().buildTask(plugin, () -> {
+                Optional<RegisteredServer> srv = proxy.getServer(serverName);
+                if (srv.isEmpty() || srv.get().getPlayersConnected().isEmpty()) {
+                    ScheduledTask self = activeDrainTasks.remove(key);
+                    if (self != null) {
+                        self.cancel();
+                    }
+                    return;
+                }
+                int rem = left.decrementAndGet();
+                if (rem <= 0) {
+                    ScheduledTask self = activeDrainTasks.remove(key);
+                    if (self != null) {
+                        self.cancel();
+                    }
+                    registryService.evacuateServerForDrain(
+                            serverName, req.getTargetServer(), req.getTargetGroup(), kickMessage);
+                    return;
+                }
+                if (rem <= 5 || rem % 10 == 0) {
+                    broadcastToPlayers(srv.get().getPlayersConnected(), rem, template, showTitle);
+                }
+            }).delay(1L, TimeUnit.SECONDS).repeat(1L, TimeUnit.SECONDS).schedule();
+            activeDrainTasks.put(key, task);
+            sendJson(exchange, 200, ControlDrainResponse.of(true, initialCount, countdown, serverName, "drain started"));
+            return;
+        }
+
+        // Proxy-wide drain
+        registryService.setProxyDraining(true);
+        proxyDrainRemaining.set(countdown);
+        int initialCount = proxy.getPlayerCount();
+        if (countdown <= 0 || initialCount == 0) {
+            proxyDrainRemaining.set(0);
+            for (Player player : proxy.getAllPlayers()) {
+                player.disconnect(Component.text(kickMessage, NamedTextColor.YELLOW));
+            }
+            if (shutdownAfter) {
+                scheduleGracefulShutdown();
+            }
+            sendJson(exchange, 200, ControlDrainResponse.of(true, proxy.getPlayerCount(), 0, null, "evacuated"));
+            return;
+        }
+        broadcastToPlayers(proxy.getAllPlayers(), countdown, template, showTitle);
+        ScheduledTask task = proxy.getScheduler().buildTask(plugin, () -> {
+            if (!registryService.isProxyDraining()) {
+                ScheduledTask self = activeDrainTasks.remove(key);
+                if (self != null) {
+                    self.cancel();
+                }
+                return;
+            }
+            if (proxy.getPlayerCount() == 0) {
+                proxyDrainRemaining.set(0);
+                ScheduledTask self = activeDrainTasks.remove(key);
+                if (self != null) {
+                    self.cancel();
+                }
+                if (shutdownAfter) {
+                    scheduleGracefulShutdown();
+                }
+                return;
+            }
+            int rem = proxyDrainRemaining.decrementAndGet();
+            if (rem <= 0) {
+                proxyDrainRemaining.set(0);
+                ScheduledTask self = activeDrainTasks.remove(key);
+                if (self != null) {
+                    self.cancel();
+                }
+                for (Player player : proxy.getAllPlayers()) {
+                    player.disconnect(Component.text(kickMessage, NamedTextColor.YELLOW));
+                }
+                if (shutdownAfter) {
+                    scheduleGracefulShutdown();
+                }
+                return;
+            }
+            if (rem <= 5 || rem % 10 == 0) {
+                broadcastToPlayers(proxy.getAllPlayers(), rem, template, showTitle);
+            }
+        }).delay(1L, TimeUnit.SECONDS).repeat(1L, TimeUnit.SECONDS).schedule();
+        activeDrainTasks.put(key, task);
+        sendJson(exchange, 200, ControlDrainResponse.of(true, initialCount, countdown, null, "drain started"));
+    }
+
+    private static void broadcastToPlayers(
+            Collection<Player> players,
+            int secondsLeft,
+            String template,
+            boolean showTitle
+    ) {
+        String text = template.replace("{seconds}", String.valueOf(secondsLeft));
+        Component chat = Component.text(text, NamedTextColor.YELLOW);
+        Title title = showTitle
+                ? Title.title(
+                        Component.text("Server Restarting", NamedTextColor.GOLD),
+                        Component.text("Transferring in " + secondsLeft + "s", NamedTextColor.YELLOW),
+                        Title.Times.times(Duration.ofMillis(250), Duration.ofMillis(1250), Duration.ofMillis(250)))
+                : null;
+        for (Player player : players) {
+            player.sendMessage(chat);
+            if (title != null) {
+                player.showTitle(title);
+            }
         }
     }
 
@@ -196,20 +435,24 @@ final class ControlHttpServer {
 
     private void handleKick(HttpExchange exchange) throws IOException {
         ControlKickRequest req;
-        try (InputStream in = exchange.getRequestBody()) {
-            req = AeroJson.mapper().readValue(in, ControlKickRequest.class);
+        try {
+            byte[] body = readBody(exchange);
+            req = AeroJson.mapper().readValue(body, ControlKickRequest.class);
+        } catch (ControlHttpUtil.PayloadTooLargeException e) {
+            sendError(exchange, 413, "payload too large");
+            return;
         } catch (Exception e) {
-            send(exchange, 400, "{\"error\":\"invalid kick payload\"}");
+            sendError(exchange, 400, "invalid kick payload");
             return;
         }
         UUID uuid = parseUuid(req == null ? null : req.getUuid());
         if (uuid == null) {
-            send(exchange, 400, "{\"error\":\"uuid is required\"}");
+            sendError(exchange, 400, "uuid is required");
             return;
         }
         Optional<Player> player = proxy.getPlayer(uuid);
         if (!player.isPresent()) {
-            send(exchange, 404, "{\"error\":\"player offline\"}");
+            sendError(exchange, 404, "player offline");
             return;
         }
         String message = req.getMessage();
@@ -220,16 +463,38 @@ final class ControlHttpServer {
 
     private void handleTransfer(HttpExchange exchange) throws IOException {
         ControlTransferRequest req;
-        try (InputStream in = exchange.getRequestBody()) {
-            req = AeroJson.mapper().readValue(in, ControlTransferRequest.class);
+        try {
+            byte[] body = readBody(exchange);
+            req = AeroJson.mapper().readValue(body, ControlTransferRequest.class);
+        } catch (ControlHttpUtil.PayloadTooLargeException e) {
+            sendError(exchange, 413, "payload too large");
+            return;
         } catch (Exception e) {
-            send(exchange, 400, "{\"error\":\"invalid transfer payload\"}");
+            sendError(exchange, 400, "invalid transfer payload");
             return;
         }
         UUID uuid = parseUuid(req == null ? null : req.getUuid());
         if (uuid == null) {
-            send(exchange, 400, "{\"error\":\"uuid is required\"}");
+            sendError(exchange, 400, "uuid is required");
             return;
+        }
+        Optional<Player> player = proxy.getPlayer(uuid);
+        if (!player.isPresent()) {
+            sendError(exchange, 404, "player offline");
+            return;
+        }
+        String groupKey = Strings.isNotBlank(req.getGroupId()) ? req.getGroupId() : req.getGroupName();
+        if (Strings.isBlank(req.getProxyServerName())
+                && Strings.isBlank(req.getServerId())
+                && Strings.isBlank(req.getServerName())
+                && Strings.isNotBlank(groupKey)) {
+            Optional<RegisteredServer> cachedGroupTarget = registryService.resolveGroupTarget(
+                    groupKey, Collections.emptySet(), Collections.emptyMap());
+            if (cachedGroupTarget.isPresent()) {
+                player.get().createConnectionRequest(cachedGroupTarget.get()).fireAndForget();
+                sendJson(exchange, 200, ControlPlayerActionResponse.ok());
+                return;
+            }
         }
         List<String> registryNames = new ArrayList<>();
         for (BackendEntry entry : registryService.snapshot().getBackends()) {
@@ -245,17 +510,12 @@ final class ControlHttpServer {
                 registryNames,
                 plugin.panelClient());
         if (!resolved.isOk()) {
-            send(exchange, 400, "{\"error\":" + AeroJson.mapper().writeValueAsString(resolved.error()) + "}");
-            return;
-        }
-        Optional<Player> player = proxy.getPlayer(uuid);
-        if (!player.isPresent()) {
-            send(exchange, 404, "{\"error\":\"player offline\"}");
+            sendError(exchange, 400, resolved.error());
             return;
         }
         Optional<RegisteredServer> target = proxy.getServer(resolved.proxyServerName());
         if (!target.isPresent()) {
-            send(exchange, 400, "{\"error\":\"backend not registered: " + resolved.proxyServerName() + "\"}");
+            sendError(exchange, 400, "backend not registered: " + resolved.proxyServerName());
             return;
         }
         player.get().createConnectionRequest(target.get()).fireAndForget();
@@ -264,10 +524,14 @@ final class ControlHttpServer {
 
     private void handleFleetNotify(HttpExchange exchange) throws IOException {
         ControlFleetNotifyRequest req;
-        try (InputStream in = exchange.getRequestBody()) {
-            req = AeroJson.mapper().readValue(in, ControlFleetNotifyRequest.class);
+        try {
+            byte[] body = readBody(exchange);
+            req = AeroJson.mapper().readValue(body, ControlFleetNotifyRequest.class);
+        } catch (ControlHttpUtil.PayloadTooLargeException e) {
+            sendError(exchange, 413, "payload too large");
+            return;
         } catch (Exception e) {
-            send(exchange, 400, "{\"error\":\"invalid fleet-notify payload\"}");
+            sendError(exchange, 400, "invalid fleet-notify payload");
             return;
         }
         FleetNotifyService notify = plugin.notifyService();
@@ -276,6 +540,12 @@ final class ControlHttpServer {
             delivered = notify.deliverPushed(req.getEvents());
         }
         sendJson(exchange, 200, ControlFleetNotifyResponse.ok(delivered));
+    }
+
+    private static byte[] readBody(HttpExchange exchange) throws IOException {
+        try (InputStream in = exchange.getRequestBody()) {
+            return ControlHttpUtil.readBodyBounded(in);
+        }
     }
 
     private static UUID parseUuid(String raw) {
@@ -305,11 +575,15 @@ final class ControlHttpServer {
     private boolean authorize(HttpExchange exchange, String expectedToken) throws IOException {
         Headers headers = exchange.getRequestHeaders();
         String provided = headers.getFirst(ControlApi.TOKEN_HEADER);
-        if (provided == null || !provided.equals(expectedToken)) {
-            send(exchange, 401, "{\"error\":\"unauthorized\"}");
+        if (!ControlHttpUtil.constantTimeEquals(provided, expectedToken)) {
+            sendError(exchange, 401, "unauthorized");
             return false;
         }
         return true;
+    }
+
+    private void sendError(HttpExchange exchange, int status, String message) throws IOException {
+        send(exchange, status, ControlHttpUtil.errorJson(message));
     }
 
     private void sendJson(HttpExchange exchange, int status, Object body) throws IOException {

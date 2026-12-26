@@ -74,6 +74,26 @@ public final class HttpPanelClient implements PanelClient {
     }
 
     @Override
+    public ConditionalListResult<ServerInfoResponse> listServersConditional(String ifNoneMatch) {
+        requireConfigured();
+        Request.Builder builder = baseRequest(PanelPaths.SERVERS).get();
+        if (Strings.isNotBlank(ifNoneMatch)) {
+            builder.header("If-None-Match", ifNoneMatch.trim());
+        }
+        return sendConditionalList(builder.build(), SERVER_LIST_TYPE, ifNoneMatch);
+    }
+
+    @Override
+    public ConditionalListResult<GroupInfoResponse> listGroupsConditional(String ifNoneMatch) {
+        requireConfigured();
+        Request.Builder builder = baseRequest(PanelPaths.GROUPS).get();
+        if (Strings.isNotBlank(ifNoneMatch)) {
+            builder.header("If-None-Match", ifNoneMatch.trim());
+        }
+        return sendConditionalList(builder.build(), GROUP_LIST_TYPE, ifNoneMatch);
+    }
+
+    @Override
     public CreateServerResponse createServer(CreateServerRequest request) {
         requireConfigured();
         return post(PanelPaths.SERVERS, request, CreateServerResponse.class);
@@ -151,17 +171,29 @@ public final class HttpPanelClient implements PanelClient {
     }
 
     private <T> List<T> sendList(Request request, TypeReference<List<T>> type) {
+        return sendConditionalList(request, type, null).items();
+    }
+
+    private <T> ConditionalListResult<T> sendConditionalList(
+            Request request,
+            TypeReference<List<T>> type,
+            String previousEtag
+    ) {
         try (Response response = httpClient.newCall(request).execute()) {
             int status = response.code();
+            String etag = response.header("ETag");
+            if (status == 304) {
+                return ConditionalListResult.notModified(Strings.isNotBlank(etag) ? etag : previousEtag);
+            }
             String body = readBody(response);
             if (status < 200 || status >= 300) {
                 throw new PanelApiException(status, body);
             }
             if (Strings.isBlank(body)) {
-                return Collections.emptyList();
+                return ConditionalListResult.modified(Collections.<T>emptyList(), etag);
             }
             List<T> list = AeroJson.mapper().readValue(body, type);
-            return list == null ? Collections.emptyList() : list;
+            return ConditionalListResult.modified(list == null ? Collections.<T>emptyList() : list, etag);
         } catch (PanelApiException e) {
             throw e;
         } catch (IOException e) {

@@ -4,7 +4,6 @@ import com.aelion.aero.api.AeroFleetService;
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.common.AeroIo;
-import com.aelion.aero.common.api.HttpPanelClient;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
@@ -17,6 +16,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -32,13 +32,14 @@ import org.bukkit.plugin.messaging.PluginMessageListener;
 /**
  * Cached panel fleet access + BungeeCord Connect for first-party plugins.
  *
- * <p>{@link #listServers()} / {@link #listGroups()} are volatile reads. Panel I/O runs on
+ * <p>{@link #listServers()} / {@link #listGroups()} are atomic volatile reads. Panel I/O runs on
  * {@link AeroIo}, never on the game thread.
  */
 public final class BukkitFleetService implements AeroFleetService, PluginMessageListener {
 
     private static final String BUNGEE_CHANNEL = "BungeeCord";
     private static final String DEFAULT_KICK_MESSAGE = ChatColor.YELLOW + "Kicked by Aelion Aero.";
+    private static final long SYNC_CALL_TIMEOUT_SECONDS = 5L;
 
     private final JavaPlugin plugin;
     private final Logger logger;
@@ -59,9 +60,7 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         this.aeroIo = aeroIo;
         Function<AeroConfig, PanelClient> clients = config -> {
             PanelHttp http = panelHttp == null ? null : panelHttp.get();
-            return http == null
-                    ? new HttpPanelClient(config)
-                    : http.panelClient(config);
+            return http == null ? null : http.panelClient(config);
         };
         this.cache = new FleetSnapshotCache(
                 configRef::get,
@@ -159,13 +158,22 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         if (playerId == null) {
             return false;
         }
-        String reason = Strings.isBlank(message) ? DEFAULT_KICK_MESSAGE : message;
+        final String reason = Strings.isBlank(message) ? DEFAULT_KICK_MESSAGE : message;
         if (Bukkit.isPrimaryThread()) {
             return kickNow(playerId, reason);
         }
+        if (!plugin.isEnabled()) {
+            return false;
+        }
         try {
             return Boolean.TRUE.equals(
-                    Bukkit.getScheduler().callSyncMethod(plugin, () -> kickNow(playerId, reason)).get());
+                    Bukkit.getScheduler()
+                            .callSyncMethod(plugin, () -> kickNow(playerId, reason))
+                            .get(SYNC_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logger.log(Level.WARNING, "Interrupted while kicking player " + playerId, e);
+            return false;
         } catch (Exception e) {
             logger.log(Level.WARNING, "Failed to kick player " + playerId, e);
             return false;
@@ -198,10 +206,33 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         return connectPlayerInternal(playerId, proxy);
     }
 
-    private boolean connectPlayerInternal(UUID playerId, String proxyServerName) {
+    private boolean connectPlayerInternal(final UUID playerId, final String proxyServerName) {
         if (playerId == null || Strings.isBlank(proxyServerName)) {
             return false;
         }
+        final String target = proxyServerName.trim();
+        if (Bukkit.isPrimaryThread()) {
+            return connectNow(playerId, target);
+        }
+        if (!plugin.isEnabled()) {
+            return false;
+        }
+        try {
+            return Boolean.TRUE.equals(
+                    Bukkit.getScheduler()
+                            .callSyncMethod(plugin, () -> connectNow(playerId, target))
+                            .get(SYNC_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logger.log(Level.WARNING, "Interrupted while transferring player " + playerId, e);
+            return false;
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Failed to transfer player " + playerId, e);
+            return false;
+        }
+    }
+
+    private boolean connectNow(UUID playerId, String proxyServerName) {
         Player player = Bukkit.getPlayer(playerId);
         if (player == null || !player.isOnline()) {
             return false;
@@ -210,7 +241,7 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             DataOutputStream out = new DataOutputStream(bytes);
             out.writeUTF("Connect");
-            out.writeUTF(proxyServerName.trim());
+            out.writeUTF(proxyServerName);
             player.sendPluginMessage(plugin, BUNGEE_CHANNEL, bytes.toByteArray());
             return true;
         } catch (IOException e) {

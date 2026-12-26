@@ -78,4 +78,74 @@ class ApiWhitelistGuardTest {
         assertTrue(ApiWhitelistGuard.shouldSkipFrame("org.bukkit.plugin.SimplePluginManager"));
         assertFalse(ApiWhitelistGuard.shouldSkipFrame("com.example.thirdparty.SneakyPlugin"));
     }
+
+    @Test
+    void stackWalkerEnforcesUnauthorizedExternalCallerOnModernJvm() {
+        ApiWhitelistConfig enforceCfg = new ApiWhitelistConfig(
+                true,
+                ApiWhitelistConfig.Mode.ENFORCE,
+                false,
+                Collections.singletonList("AelionSigns"),
+                Collections.singletonList("com.aelion.trusted")
+        );
+        List<String> warnings = new ArrayList<String>();
+        ApiWhitelistGuard guard = new ApiWhitelistGuard(
+                () -> enforceCfg,
+                cls -> "UntrustedPlugin",
+                (m, t) -> warnings.add(m)
+        );
+
+        // Unauthorized caller outside com.aelion.aero.* MUST throw SecurityException on Java 21/25!
+        assertThrows(SecurityException.class,
+                () -> org.example.untrusted.UntrustedCaller.invokeCheckAccess(guard, "kickPlayer", false));
+        assertEquals(1, warnings.size());
+        assertTrue(warnings.get(0).contains("org.example.untrusted.UntrustedCaller"));
+        assertTrue(warnings.get(0).contains("UntrustedPlugin"));
+
+        // Internal com.aelion.aero.* call succeeds.
+        assertDoesNotThrow(() -> guard.checkAccess("kickPlayer", false));
+    }
+
+    @Test
+    void stackWalkerAllowsWhitelistedExternalPackageOrPlugin() {
+        ApiWhitelistConfig pkgAllowed = new ApiWhitelistConfig(
+                true,
+                ApiWhitelistConfig.Mode.ENFORCE,
+                false,
+                Collections.<String>emptyList(),
+                Collections.singletonList("org.example.untrusted")
+        );
+        ApiWhitelistGuard pkgGuard = new ApiWhitelistGuard(() -> pkgAllowed, cls -> "Unknown", (m, t) -> {});
+        assertDoesNotThrow(
+                () -> org.example.untrusted.UntrustedCaller.invokeCheckAccess(pkgGuard, "transferToGroup", false));
+
+        ApiWhitelistConfig pluginAllowed = new ApiWhitelistConfig(
+                true,
+                ApiWhitelistConfig.Mode.ENFORCE,
+                false,
+                Collections.singletonList("AelionSigns"),
+                Collections.<String>emptyList()
+        );
+        ApiWhitelistGuard pluginGuard =
+                new ApiWhitelistGuard(() -> pluginAllowed, cls -> "AelionSigns", (m, t) -> {});
+        assertDoesNotThrow(
+                () -> org.example.untrusted.UntrustedCaller.invokeCheckAccess(pluginGuard, "transferToGroup", false));
+    }
+
+    @Test
+    void warningCacheRemainsBounded() {
+        ApiWhitelistConfig warnCfg = new ApiWhitelistConfig(
+                true,
+                ApiWhitelistConfig.Mode.WARN,
+                false,
+                Collections.<String>emptyList(),
+                Collections.<String>emptyList()
+        );
+        List<String> warnings = new ArrayList<String>();
+        ApiWhitelistGuard guard = new ApiWhitelistGuard(() -> warnCfg, cls -> null, (m, t) -> warnings.add(m));
+        for (int i = 0; i < 1200; i++) {
+            guard.checkCaller("kickPlayer", false, "com.evil.Caller" + i, "Evil" + i);
+        }
+        assertEquals(1200, warnings.size());
+    }
 }

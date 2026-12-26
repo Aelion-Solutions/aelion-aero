@@ -3,12 +3,12 @@ package com.aelion.aero.bukkit;
 import com.aelion.aero.api.AeroFleetService;
 import com.aelion.aero.common.AeroConstants;
 import com.aelion.aero.common.AeroIo;
-import com.aelion.aero.common.api.HttpPanelClient;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.AeroConfigLoader;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import org.bukkit.plugin.ServicePriority;
@@ -22,13 +22,18 @@ public final class BukkitAeroBootstrap {
     private final JavaPlugin plugin;
     private final AtomicReference<AeroConfig> configRef =
             new AtomicReference<>(AeroConfig.empty());
-    private PanelHttp panelHttp;
-    private AeroIo aeroIo;
-    private OnlineRoster roster;
-    private BukkitFleetService fleetService;
-    private BukkitControlHttpServer controlHttpServer;
-    private MotdTracker motdTracker;
-    private SelfStatusReporter selfStatusReporter;
+    private final Object httpLock = new Object();
+    private final AtomicBoolean ready = new AtomicBoolean(false);
+    private volatile boolean disabled;
+    private volatile PanelHttp panelHttp;
+    private volatile AeroIo aeroIo;
+    private volatile OnlineRoster roster;
+    private volatile BukkitFleetService fleetService;
+    private volatile BukkitControlHttpServer controlHttpServer;
+    private volatile MotdTracker motdTracker;
+    private volatile ServerTelemetryCollector telemetryCollector;
+    private volatile BukkitDrainManager drainManager;
+    private volatile SelfStatusReporter selfStatusReporter;
 
     public BukkitAeroBootstrap(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -48,17 +53,14 @@ public final class BukkitAeroBootstrap {
 
     public PanelClient panelClient() {
         AeroConfig cfg = config();
-        if (panelHttp == null) {
-            return new HttpPanelClient(cfg);
-        }
-        return panelHttp.panelClient(cfg);
+        PanelHttp http = getOrCreatePanelHttp(cfg);
+        return http == null ? null : http.panelClient(cfg);
     }
 
-    public void enableWithClassicCommands() {
-        if (!loadConfigOrShutdown()) {
-            return;
+    public boolean enableWithClassicCommands() {
+        if (!enableFleetOnly()) {
+            return false;
         }
-        startFleet();
         BukkitAeroCommandExecutor executor = new BukkitAeroCommandExecutor(
                 plugin,
                 this::config,
@@ -69,19 +71,38 @@ public final class BukkitAeroBootstrap {
                 plugin,
                 executor,
                 AeroConstants.COMMAND_BACKEND_PRIMARY);
-
-        plugin.getLogger().info(AeroConstants.NAME + " enabled (fleet bridge registered)");
+        return true;
     }
 
     /**
-     * Fleet + config only - caller registers Brigadier (or other) commands.
+     * Fleet + config + control API startup - caller registers Brigadier (or other) commands.
+     *
+     * @return {@code true} when Aero enabled cleanly; {@code false} if control port bind failed
+     *         and server shutdown was requested
      */
-    public void enableFleetOnly() {
-        if (!loadConfigOrShutdown()) {
-            return;
-        }
+    public boolean enableFleetOnly() {
+        disabled = false;
+        ready.set(false);
+        loadConfigIntoRef(false);
+        ensureRuntime();
         startFleet();
+        ready.set(true);
+        try {
+            restartControlServer();
+        } catch (IOException e) {
+            ready.set(false);
+            plugin.getLogger().log(
+                    Level.SEVERE,
+                    "Aero control API is required (control.enabled=true) but failed to start: "
+                            + e.getMessage()
+                            + " - shutting down server to avoid running without a daemon shutdown listener.",
+                    e);
+            disable();
+            plugin.getServer().shutdown();
+            return false;
+        }
         plugin.getLogger().info(AeroConstants.NAME + " enabled (fleet bridge registered)");
+        return true;
     }
 
     private void startFleet() {
@@ -97,42 +118,49 @@ public final class BukkitAeroBootstrap {
                 plugin,
                 ServicePriority.Normal);
         motdTracker = new MotdTracker(plugin);
+        telemetryCollector = new ServerTelemetryCollector(plugin);
+        drainManager = new BukkitDrainManager(
+                plugin,
+                configRef,
+                this::fleetService,
+                () -> {
+                    SelfStatusReporter reporter = selfStatusReporter;
+                    if (reporter != null) {
+                        reporter.triggerNow();
+                    }
+                });
         selfStatusReporter = new SelfStatusReporter(
-                configRef, motdTracker, roster, () -> panelHttp, aeroIo, plugin.getLogger());
+                configRef,
+                motdTracker,
+                roster,
+                telemetryCollector,
+                drainManager,
+                () -> panelHttp,
+                aeroIo,
+                plugin.getLogger());
         selfStatusReporter.start();
         if (controlHttpServer != null) {
             controlHttpServer.setRoster(roster);
             controlHttpServer.setPanelClientSupplier(this::panelClient);
-        }
-    }
-
-    /**
-     * Loads config and starts the control server. If the control API is required
-     * (control.enabled=true) but fails to bind, shuts the Bukkit server down so
-     * the cloud daemon does not keep routing players into a backend that cannot
-     * be drained via {@code POST /v1/shutdown}. Returns {@code true} on success,
-     * {@code false} when server shutdown was requested.
-     */
-    private boolean loadConfigOrShutdown() {
-        try {
-            reloadAeroConfig();
-            return true;
-        } catch (IOException e) {
-            plugin.getLogger().log(
-                    Level.SEVERE,
-                    "Aero control API is required (control.enabled=true) but failed to start: "
-                            + e.getMessage()
-                            + " - shutting down server to avoid running without a daemon shutdown listener.",
-                    e);
-            plugin.getServer().shutdown();
-            return false;
+            controlHttpServer.setTelemetryCollector(telemetryCollector);
+            controlHttpServer.setDrainManager(drainManager);
         }
     }
 
     public void disable() {
+        disabled = true;
+        ready.set(false);
+        if (drainManager != null) {
+            drainManager.stop();
+            drainManager = null;
+        }
         if (selfStatusReporter != null) {
             selfStatusReporter.stop();
             selfStatusReporter = null;
+        }
+        if (telemetryCollector != null) {
+            telemetryCollector.stop();
+            telemetryCollector = null;
         }
         if (motdTracker != null) {
             motdTracker.stop();
@@ -145,19 +173,29 @@ public final class BukkitAeroBootstrap {
         plugin.getServer().getServicesManager().unregisterAll(plugin);
         if (fleetService != null) {
             fleetService.stop();
+            fleetService = null;
         }
         if (aeroIo != null) {
             aeroIo.close();
             aeroIo = null;
         }
-        if (panelHttp != null) {
-            panelHttp.close();
-            panelHttp = null;
+        synchronized (httpLock) {
+            if (panelHttp != null) {
+                panelHttp.close();
+                panelHttp = null;
+            }
         }
         plugin.getLogger().info(AeroConstants.NAME + " disabled");
     }
 
     public void reloadAeroConfig() throws IOException {
+        loadConfigIntoRef(true);
+        ensureRuntime();
+        restartControlServer();
+    }
+
+    private void loadConfigIntoRef(boolean isReload) {
+        AeroConfig previous = configRef.get();
         try {
             configRef.set(AeroConfigLoader.loadDataDirectory(
                     plugin.getDataFolder().toPath(),
@@ -167,25 +205,60 @@ public final class BukkitAeroBootstrap {
             plugin.reloadConfig();
         } catch (Exception e) {
             plugin.getLogger().log(Level.SEVERE, "Failed to load Aero config: " + e.getMessage(), e);
-            configRef.set(BukkitConfigBridge.fromBukkitMerged(
+            AeroConfig fallback = BukkitConfigBridge.fromBukkitMerged(
                     plugin.getDataFolder().toPath(),
-                    plugin.getConfig()));
+                    plugin.getConfig());
+            // Never silently weaken an already-enabled API whitelist on a reload parse error.
+            if (isReload
+                    && previous != null
+                    && previous.apiWhitelist().enabled()
+                    && !fallback.apiWhitelist().enabled()) {
+                fallback = new AeroConfig(
+                        fallback.panelUrl(),
+                        fallback.serverId(),
+                        fallback.token(),
+                        fallback.panelInsecureSsl(),
+                        fallback.control(),
+                        previous.apiWhitelist());
+            }
+            configRef.set(fallback);
         }
-        ensureRuntime();
-        restartControlServer();
     }
 
     private void ensureRuntime() {
-        boolean insecure = config().panelInsecureSsl();
-        if (panelHttp == null || panelHttp.insecureSsl() != insecure) {
-            if (panelHttp != null) {
-                panelHttp.close();
+        getOrCreatePanelHttp(config());
+        if (aeroIo == null && !disabled) {
+            aeroIo = new AeroIo((msg, err) -> plugin.getLogger().log(Level.WARNING, msg, err));
+        }
+    }
+
+    private PanelHttp getOrCreatePanelHttp(AeroConfig cfg) {
+        if (disabled) {
+            return null;
+        }
+        boolean insecure = cfg != null && cfg.panelInsecureSsl();
+        PanelHttp current = panelHttp;
+        if (current != null && current.insecureSsl() == insecure) {
+            return current;
+        }
+        PanelHttp previous = null;
+        PanelHttp next;
+        synchronized (httpLock) {
+            if (disabled) {
+                return null;
             }
-            panelHttp = new PanelHttp(insecure);
+            current = panelHttp;
+            if (current != null && current.insecureSsl() == insecure) {
+                return current;
+            }
+            previous = current;
+            next = new PanelHttp(insecure);
+            panelHttp = next;
         }
-        if (aeroIo == null) {
-            aeroIo = new AeroIo();
+        if (previous != null) {
+            previous.closeGracefully();
         }
+        return next;
     }
 
     /**
@@ -198,10 +271,19 @@ public final class BukkitAeroBootstrap {
     private void restartControlServer() throws IOException {
         if (controlHttpServer == null) {
             controlHttpServer = new BukkitControlHttpServer(
-                    plugin, configRef, this::fleetService, this::panelClient, roster);
+                    plugin,
+                    configRef,
+                    this::fleetService,
+                    this::panelClient,
+                    roster,
+                    telemetryCollector,
+                    drainManager,
+                    ready::get);
         } else {
             controlHttpServer.setRoster(roster);
             controlHttpServer.setPanelClientSupplier(this::panelClient);
+            controlHttpServer.setTelemetryCollector(telemetryCollector);
+            controlHttpServer.setDrainManager(drainManager);
         }
         try {
             controlHttpServer.start(config().control());

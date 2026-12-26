@@ -13,6 +13,26 @@ public interface PanelClient {
 
     java.util.List<GroupInfoResponse> listGroups() throws PanelNotConfiguredException, PanelApiException;
 
+    /**
+     * Conditional {@code GET /servers} with optional {@code If-None-Match} header.
+     * Implementations returning HTTP 304 return {@link ConditionalListResult#notModified(String)}
+     * without parsing JSON.
+     */
+    default ConditionalListResult<ServerInfoResponse> listServersConditional(String ifNoneMatch)
+            throws PanelNotConfiguredException, PanelApiException {
+        return ConditionalListResult.modified(listServers(), null);
+    }
+
+    /**
+     * Conditional {@code GET /groups} with optional {@code If-None-Match} header.
+     * Implementations returning HTTP 304 return {@link ConditionalListResult#notModified(String)}
+     * without parsing JSON.
+     */
+    default ConditionalListResult<GroupInfoResponse> listGroupsConditional(String ifNoneMatch)
+            throws PanelNotConfiguredException, PanelApiException {
+        return ConditionalListResult.modified(listGroups(), null);
+    }
+
     CreateServerResponse createServer(CreateServerRequest request)
             throws PanelNotConfiguredException, PanelApiException;
 

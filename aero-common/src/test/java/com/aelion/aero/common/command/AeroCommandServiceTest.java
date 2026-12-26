@@ -129,6 +129,15 @@ class AeroCommandServiceTest {
         RecordingPlatform platform = new RecordingPlatform(false);
         AeroCommandService.execute(new String[] {"transfer", "Steve"}, platform);
         assertTrue(platform.lines.stream().anyMatch(l -> l.contains("Usage") && l.contains("transfer")));
+        assertFalse(platform.asyncRan.get());
+    }
+
+    @Test
+    void transferRunsOffCommandThreadViaRunAsync() {
+        RecordingPlatform platform = new RecordingPlatform(true);
+        AeroCommandService.execute(new String[] {"transfer", "Steve", "group=lobby"}, platform);
+        assertTrue(platform.asyncRan.get());
+        assertTrue(platform.lines.stream().anyMatch(l -> l.contains("Transfer failed") || l.contains("Transferring")));
     }
 
     @Test

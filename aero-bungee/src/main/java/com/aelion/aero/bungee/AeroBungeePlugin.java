@@ -2,7 +2,6 @@ package com.aelion.aero.bungee;
 
 import com.aelion.aero.common.AeroConstants;
 import com.aelion.aero.common.AeroVersion;
-import com.aelion.aero.common.api.HttpPanelClient;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
@@ -16,8 +15,11 @@ import net.md_5.bungee.api.plugin.Plugin;
  */
 public final class AeroBungeePlugin extends Plugin {
 
-    private AeroConfig aeroConfig = AeroConfig.empty();
-    private PanelHttp panelHttp;
+    private final Object httpLock = new Object();
+
+    private volatile AeroConfig aeroConfig = AeroConfig.empty();
+    private volatile PanelHttp panelHttp;
+    private volatile boolean closed;
     private BackendRegistryService registryService;
     private ControlHttpServer controlHttpServer;
     private FleetNotifyService notifyService;
@@ -25,6 +27,7 @@ public final class AeroBungeePlugin extends Plugin {
 
     @Override
     public void onEnable() {
+        closed = false;
         registryService = new BackendRegistryService(getProxy(), getLogger());
         notifyService = new FleetNotifyService(this::aeroConfig, this::deliverNotify);
         notifyBridge = new BungeeFleetNotifyBridge(this, notifyService);
@@ -42,6 +45,7 @@ public final class AeroBungeePlugin extends Plugin {
 
     @Override
     public void onDisable() {
+        closed = true;
         if (notifyBridge != null) {
             notifyBridge.stop();
             notifyBridge = null;
@@ -50,9 +54,11 @@ public final class AeroBungeePlugin extends Plugin {
         if (controlHttpServer != null) {
             controlHttpServer.stop();
         }
-        if (panelHttp != null) {
-            panelHttp.close();
-            panelHttp = null;
+        synchronized (httpLock) {
+            if (panelHttp != null) {
+                panelHttp.close();
+                panelHttp = null;
+            }
         }
         getLogger().info(AeroConstants.NAME + " disabled");
     }
@@ -63,10 +69,8 @@ public final class AeroBungeePlugin extends Plugin {
 
     public PanelClient panelClient() {
         AeroConfig cfg = aeroConfig;
-        if (panelHttp == null) {
-            return new HttpPanelClient(cfg);
-        }
-        return panelHttp.panelClient(cfg);
+        PanelHttp http = getOrCreatePanelHttp(cfg);
+        return http == null ? null : http.panelClient(cfg);
     }
 
     BackendRegistryService registryService() {
@@ -84,24 +88,43 @@ public final class AeroBungeePlugin extends Plugin {
     }
 
     public void reloadAeroConfig() throws IOException {
-        aeroConfig = AeroConfigLoader.loadDataDirectory(
+        AeroConfig loaded = AeroConfigLoader.loadDataDirectory(
                 getDataFolder().toPath(),
                 getClass().getClassLoader(),
                 msg -> getLogger().info(msg));
-        ensurePanelHttp();
+        aeroConfig = loaded;
+        getOrCreatePanelHttp(loaded);
         if (controlHttpServer != null) {
-            controlHttpServer.start(aeroConfig.control());
+            controlHttpServer.start(loaded.control());
         }
     }
 
-    private void ensurePanelHttp() {
-        boolean insecure = aeroConfig.panelInsecureSsl();
-        if (panelHttp != null && panelHttp.insecureSsl() == insecure) {
-            return;
+    private PanelHttp getOrCreatePanelHttp(AeroConfig cfg) {
+        if (closed) {
+            return null;
         }
-        if (panelHttp != null) {
-            panelHttp.close();
+        boolean insecure = cfg != null && cfg.panelInsecureSsl();
+        PanelHttp current = panelHttp;
+        if (current != null && current.insecureSsl() == insecure) {
+            return current;
         }
-        panelHttp = new PanelHttp(insecure);
+        PanelHttp previous = null;
+        PanelHttp next;
+        synchronized (httpLock) {
+            if (closed) {
+                return null;
+            }
+            current = panelHttp;
+            if (current != null && current.insecureSsl() == insecure) {
+                return current;
+            }
+            previous = current;
+            next = new PanelHttp(insecure);
+            panelHttp = next;
+        }
+        if (previous != null) {
+            previous.closeGracefully();
+        }
+        return next;
     }
 }

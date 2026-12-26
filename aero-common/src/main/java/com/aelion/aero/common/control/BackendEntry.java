@@ -23,6 +23,7 @@ public final class BackendEntry {
     private Integer maxPlayers;
     private Integer currentPlayers;
     private Boolean joinable;
+    private Boolean draining;
 
     public BackendEntry() {
     }
@@ -101,6 +102,18 @@ public final class BackendEntry {
         this.joinable = joinable;
     }
 
+    public boolean isDraining() {
+        return Boolean.TRUE.equals(draining);
+    }
+
+    public boolean hasDraining() {
+        return draining != null;
+    }
+
+    public void setDraining(Boolean draining) {
+        this.draining = draining;
+    }
+
     public boolean isValid() {
         return Strings.isNotBlank(name) && Strings.isNotBlank(address);
     }
@@ -121,11 +134,12 @@ public final class BackendEntry {
                 && Objects.equals(playerDistribution, that.playerDistribution)
                 && Objects.equals(maxPlayers, that.maxPlayers)
                 && Objects.equals(currentPlayers, that.currentPlayers)
-                && Objects.equals(joinable, that.joinable);
+                && Objects.equals(joinable, that.joinable)
+                && Objects.equals(draining, that.draining);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(name, address, role, groupId, playerDistribution, maxPlayers, currentPlayers, joinable);
+        return Objects.hash(name, address, role, groupId, playerDistribution, maxPlayers, currentPlayers, joinable, draining);
     }
 }

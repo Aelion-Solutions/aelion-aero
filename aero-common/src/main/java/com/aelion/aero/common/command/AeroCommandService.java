@@ -341,22 +341,33 @@ public final class AeroCommandService {
             platform.send(AeroCommandMessages.transferUsage(platform.isProxy()));
             return;
         }
-        String playerName = args[1].trim();
+        final String playerName = args[1].trim();
         Map<String, String> kv = parseKeyValues(args, 2);
-        String serverKey = firstNonBlank(kv.get("server"), kv.get("serverid"), kv.get("servername"));
-        String groupKey = firstNonBlank(kv.get("group"), kv.get("groupid"), kv.get("groupname"));
-        boolean hasServer = Strings.isNotBlank(serverKey);
-        boolean hasGroup = Strings.isNotBlank(groupKey);
+        final String serverKey = firstNonBlank(kv.get("server"), kv.get("serverid"), kv.get("servername"));
+        final String groupKey = firstNonBlank(kv.get("group"), kv.get("groupid"), kv.get("groupname"));
+        final boolean hasServer = Strings.isNotBlank(serverKey);
+        final boolean hasGroup = Strings.isNotBlank(groupKey);
         if (hasServer == hasGroup) {
             platform.send(AeroCommandMessages.transferUsage(platform.isProxy()));
             return;
         }
-        boolean ok = platform.transferPlayer(playerName, hasServer ? serverKey : null, hasGroup ? groupKey : null);
-        if (ok) {
-            platform.send(AeroCommandMessages.transferOk(playerName, hasServer ? serverKey : groupKey));
-        } else {
-            platform.send(AeroCommandMessages.transferFailed(playerName));
-        }
+        final String targetLabel = hasServer ? serverKey : groupKey;
+        platform.runAsync(() -> {
+            boolean ok;
+            try {
+                ok = platform.transferPlayer(playerName, hasServer ? serverKey : null, hasGroup ? groupKey : null);
+            } catch (RuntimeException e) {
+                ok = false;
+            }
+            final boolean result = ok;
+            platform.runSync(() -> {
+                if (result) {
+                    platform.send(AeroCommandMessages.transferOk(playerName, targetLabel));
+                } else {
+                    platform.send(AeroCommandMessages.transferFailed(playerName));
+                }
+            });
+        });
     }
 
     private static String firstNonBlank(String a, String b, String c) {
