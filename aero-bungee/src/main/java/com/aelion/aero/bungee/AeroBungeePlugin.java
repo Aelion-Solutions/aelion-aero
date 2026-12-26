@@ -1,6 +1,7 @@
 package com.aelion.aero.bungee;
 
 import com.aelion.aero.api.AeroFleetService;
+import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.common.AeroConstants;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.AeroVersion;
@@ -8,11 +9,24 @@ import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.AeroConfigLoader;
+import com.aelion.aero.common.control.ConnectionTactics;
+import com.aelion.aero.common.control.JoinQueueService;
+import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
 import java.io.IOException;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
+import net.md_5.bungee.api.ChatMessageType;
+import net.md_5.bungee.api.chat.TextComponent;
+import net.md_5.bungee.api.config.ServerInfo;
+import net.md_5.bungee.api.connection.ProxiedPlayer;
 import net.md_5.bungee.api.plugin.Plugin;
+import net.md_5.bungee.api.scheduler.ScheduledTask;
 
 /**
  * BungeeCord / Waterfall entry point for Aelion Aero.
@@ -27,6 +41,10 @@ public final class AeroBungeePlugin extends Plugin {
     private volatile AeroIo aeroIo;
     private volatile LocalServerState localState;
     private volatile BungeeFleetService fleetService;
+    private volatile PlayerSessionTracker sessionTracker;
+    private volatile BungeeBroadcastDispatcher broadcastDispatcher;
+    private volatile JoinQueueService joinQueueService;
+    private ScheduledTask joinQueueTickTask;
     private BackendRegistryService registryService;
     private ControlHttpServer controlHttpServer;
     private FleetNotifyService notifyService;
@@ -37,9 +55,30 @@ public final class AeroBungeePlugin extends Plugin {
         closed = false;
         localState = new LocalServerState();
         aeroIo = new AeroIo((msg, err) -> getLogger().log(Level.WARNING, msg, err));
+        sessionTracker = new PlayerSessionTracker();
+        for (ProxiedPlayer player : getProxy().getPlayers()) {
+            sessionTracker.ensureConnected(player.getUniqueId());
+        }
+        broadcastDispatcher = new BungeeBroadcastDispatcher(getProxy());
         registryService = new BackendRegistryService(getProxy(), getLogger());
+        joinQueueService = new JoinQueueService(
+                () -> aeroConfig.joinQueue(),
+                new BungeeJoinQueueBridge());
+        registryService.setOnAppliedListener(() -> {
+            JoinQueueService q = joinQueueService;
+            if (q != null) {
+                q.onBackendsUpdated();
+            }
+        });
         fleetService = new BungeeFleetService(
-                getProxy(), getLogger(), this::aeroConfig, () -> panelHttp, () -> registryService, localState, aeroIo);
+                getProxy(),
+                getLogger(),
+                this::aeroConfig,
+                () -> panelHttp,
+                () -> registryService,
+                () -> joinQueueService,
+                localState,
+                aeroIo);
         notifyService = new FleetNotifyService(this::aeroConfig, this::deliverNotify);
         notifyBridge = new BungeeFleetNotifyBridge(this, notifyService);
         notifyBridge.start();
@@ -50,7 +89,15 @@ public final class AeroBungeePlugin extends Plugin {
             getLogger().severe("Failed to load Aero config: " + e.getMessage());
         }
         fleetService.start();
-        getProxy().getPluginManager().registerListener(this, new BackendPlayerRouter(registryService, getLogger()));
+        joinQueueTickTask = getProxy().getScheduler().schedule(this, () -> {
+            JoinQueueService q = joinQueueService;
+            if (q != null) {
+                q.tick();
+            }
+        }, 500L, 500L, TimeUnit.MILLISECONDS);
+        getProxy().getPluginManager().registerListener(
+                this,
+                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, getLogger()));
         getProxy().getPluginManager().registerCommand(this, new AeroBungeeCommand(this));
         getLogger().info(AeroConstants.NAME + " " + AeroVersion.VERSION + " enabled on BungeeCord/Waterfall");
     }
@@ -58,6 +105,19 @@ public final class AeroBungeePlugin extends Plugin {
     @Override
     public void onDisable() {
         closed = true;
+        if (joinQueueTickTask != null) {
+            joinQueueTickTask.cancel();
+            joinQueueTickTask = null;
+        }
+        if (joinQueueService != null) {
+            joinQueueService.clear();
+            joinQueueService = null;
+        }
+        if (sessionTracker != null) {
+            sessionTracker.clear();
+            sessionTracker = null;
+        }
+        broadcastDispatcher = null;
         if (fleetService != null) {
             fleetService.stop();
             fleetService = null;
@@ -119,6 +179,74 @@ public final class AeroBungeePlugin extends Plugin {
 
     FleetNotifyService notifyService() {
         return notifyService;
+    }
+
+    PlayerSessionTracker sessionTracker() {
+        return sessionTracker;
+    }
+
+    BungeeBroadcastDispatcher broadcastDispatcher() {
+        return broadcastDispatcher;
+    }
+
+    JoinQueueService joinQueueService() {
+        return joinQueueService;
+    }
+
+    private final class BungeeJoinQueueBridge implements JoinQueueService.Bridge {
+        @Override
+        public boolean isPlayerOnline(UUID playerId) {
+            return getProxy().getPlayer(playerId) != null;
+        }
+
+        @Override
+        public boolean transferPlayer(UUID playerId, String serverName) {
+            ProxiedPlayer player = getProxy().getPlayer(playerId);
+            if (player == null) {
+                return false;
+            }
+            ServerInfo target = getProxy().getServerInfo(serverName);
+            if (target == null) {
+                target = getProxy().getServerInfo(BackendRegistryService.sanitizeName(serverName));
+            }
+            if (target == null) {
+                return false;
+            }
+            player.connect(target);
+            return true;
+        }
+
+        @Override
+        public void sendActionBar(UUID playerId, String text) {
+            ProxiedPlayer player = getProxy().getPlayer(playerId);
+            if (player != null) {
+                player.sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacy("§e" + text));
+            }
+        }
+
+        @Override
+        public void sendChat(UUID playerId, String legacyText) {
+            ProxiedPlayer player = getProxy().getPlayer(playerId);
+            if (player != null) {
+                player.sendMessage(TextComponent.fromLegacy(legacyText));
+            }
+        }
+
+        @Override
+        public List<ConnectionTactics.Candidate> joinableCandidatesForGroup(
+                String groupKey,
+                Map<String, Integer> virtualAdded
+        ) {
+            BackendRegistryService reg = registryService;
+            if (reg == null) {
+                return Collections.emptyList();
+            }
+            BungeeFleetService fleet = fleetService;
+            List<FleetGroupSnapshot> groups = fleet == null
+                    ? Collections.emptyList()
+                    : fleet.cache().listGroups();
+            return reg.joinableCandidatesForGroup(groupKey, virtualAdded, groups);
+        }
     }
 
     private void deliverNotify(java.util.UUID playerId, String legacyLine) {

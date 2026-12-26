@@ -13,10 +13,13 @@ import com.aelion.aero.common.command.MassTransferPlanner;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.ConnectionTactics;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.control.ControlBroadcastResponse;
 import com.aelion.aero.common.control.ControlDrainRequest;
 import com.aelion.aero.common.control.ControlDrainResponse;
 import com.aelion.aero.common.control.ControlTransferRequest;
 import com.aelion.aero.common.control.ControlTransferResolver;
+import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.LocalServerState;
@@ -56,7 +59,7 @@ final class AeroVelocityCommand implements SimpleCommand {
     @Override
     public List<String> suggest(Invocation invocation) {
         VelocityPlatform platform = new VelocityPlatform(invocation);
-        if (!Permissions.allowsAny(platform::hasPermission)) {
+        if (!Permissions.allowsAny(platform::hasPermission) && !platform.isSenderQueued()) {
             return List.of();
         }
         List<String> names = plugin.proxy().getAllPlayers().stream()
@@ -72,7 +75,14 @@ final class AeroVelocityCommand implements SimpleCommand {
 
     @Override
     public boolean hasPermission(Invocation invocation) {
-        return Permissions.allowsAny(invocation.source()::hasPermission);
+        if (Permissions.allowsAny(invocation.source()::hasPermission)) {
+            return true;
+        }
+        if (invocation.source() instanceof Player) {
+            JoinQueueService queue = plugin.joinQueueService();
+            return queue != null && queue.isQueued(((Player) invocation.source()).getUniqueId());
+        }
+        return false;
     }
 
     static void register(AeroVelocityPlugin plugin) {
@@ -170,10 +180,14 @@ final class AeroVelocityCommand implements SimpleCommand {
                 return false;
             }
             BackendRegistryService registry = plugin.registryService();
+            VelocityFleetService fleet = plugin.velocityFleetService();
+            List<FleetGroupSnapshot> fleetGroups = fleet == null
+                    ? Collections.emptyList()
+                    : fleet.cache().listGroups();
             // Fast path: resolve by cached registry group metadata without hitting Panel HTTP.
             if (Strings.isNotBlank(groupKey) && registry != null) {
-                Optional<RegisteredServer> cachedGroupTarget = registry.resolveGroupTarget(
-                        groupKey, Collections.emptySet(), Collections.emptyMap());
+                Optional<RegisteredServer> cachedGroupTarget = registry.resolveJoinableGroupTarget(
+                        groupKey, Collections.emptySet(), Collections.emptyMap(), fleetGroups);
                 if (cachedGroupTarget.isPresent()) {
                     player.get().createConnectionRequest(cachedGroupTarget.get()).fireAndForget();
                     return true;
@@ -200,19 +214,25 @@ final class AeroVelocityCommand implements SimpleCommand {
             ControlTransferResolver.Result resolved = ControlTransferResolver.resolve(
                     req,
                     plugin.aeroConfig(),
-                    Collections.emptyList(),
-                    Collections.emptyList(),
+                    fleet == null ? Collections.emptyList() : fleet.cache().listServers(),
+                    fleetGroups,
                     registryNames,
                     plugin.panelClient());
-            if (!resolved.isOk()) {
-                return false;
+            if (resolved.isOk()) {
+                Optional<RegisteredServer> target = plugin.proxy().getServer(resolved.proxyServerName());
+                if (target.isPresent()) {
+                    player.get().createConnectionRequest(target.get()).fireAndForget();
+                    return true;
+                }
             }
-            Optional<RegisteredServer> target = plugin.proxy().getServer(resolved.proxyServerName());
-            if (!target.isPresent()) {
-                return false;
+            if (Strings.isNotBlank(groupKey) && Strings.isBlank(serverKey)) {
+                JoinQueueService queue = plugin.joinQueueService();
+                if (queue != null && queue.isEnabled()) {
+                    JoinQueueService.EnqueueResult queued = queue.enqueue(player.get().getUniqueId(), groupKey);
+                    return queued.isAccepted();
+                }
             }
-            player.get().createConnectionRequest(target.get()).fireAndForget();
-            return true;
+            return false;
         }
 
         @Override
@@ -525,6 +545,58 @@ final class AeroVelocityCommand implements SimpleCommand {
             }
             return AeroCommandService.ActionResult.ok(
                     "Proxy maintenance " + (request.enabled() ? "ON" : "OFF") + ".");
+        }
+
+        @Override
+        public AeroCommandService.ActionResult broadcast(ControlBroadcastRequest request) {
+            VelocityBroadcastDispatcher dispatcher = plugin.broadcastDispatcher();
+            if (dispatcher == null) {
+                return AeroCommandService.ActionResult.error("Broadcast dispatcher unavailable.");
+            }
+            ControlBroadcastResponse resp = dispatcher.dispatch(request);
+            return AeroCommandService.ActionResult.ok(
+                    "Broadcast (" + resp.getType() + ") sent to §f"
+                            + resp.getDelivered() + "§a player(s).");
+        }
+
+        @Override
+        public boolean isSenderQueued() {
+            UUID id = senderId();
+            JoinQueueService queue = plugin.joinQueueService();
+            return id != null && queue != null && queue.isQueued(id);
+        }
+
+        @Override
+        public AeroCommandService.ActionResult leaveQueue() {
+            UUID id = senderId();
+            JoinQueueService queue = plugin.joinQueueService();
+            if (id == null || queue == null) {
+                return AeroCommandService.ActionResult.error("Join queue unavailable.");
+            }
+            String removedGroup = queue.removePlayer(id, JoinQueueService.RemovalReason.LEAVE_COMMAND);
+            if (removedGroup == null) {
+                return AeroCommandService.ActionResult.error("You are not currently in a join queue.");
+            }
+            return AeroCommandService.ActionResult.ok("Left join queue for §f" + removedGroup + "§a.");
+        }
+
+        @Override
+        public AeroCommandService.ActionResult queueStatus() {
+            JoinQueueService queue = plugin.joinQueueService();
+            if (queue == null) {
+                return AeroCommandService.ActionResult.error("Join queue unavailable.");
+            }
+            UUID id = senderId();
+            JoinQueueService.QueuePosition pos = id == null ? null : queue.positionOf(id);
+            if (pos != null) {
+                return AeroCommandService.ActionResult.ok(
+                        "Queued for §f" + pos.group() + " §7(#" + pos.position() + "/" + pos.groupSize()
+                                + ", " + pos.remainingSeconds() + "s left).");
+            }
+            return AeroCommandService.ActionResult.ok(
+                    "Join queue " + (queue.isEnabled() ? "enabled" : "disabled")
+                            + " — §f" + queue.totalQueued() + "§7 player(s) waiting across §f"
+                            + queue.activeGroupCount() + "§7 group(s).");
         }
     }
 

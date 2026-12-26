@@ -1,14 +1,20 @@
 package com.aelion.aero.bungee;
 
 import com.aelion.aero.common.control.BackendKickFallbackPolicy;
+import com.aelion.aero.common.control.JoinQueueService;
+import com.aelion.aero.common.control.PlayerSessionTracker;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.logging.Logger;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.event.LoginEvent;
+import net.md_5.bungee.api.event.PlayerDisconnectEvent;
+import net.md_5.bungee.api.event.PostLoginEvent;
 import net.md_5.bungee.api.event.ServerConnectEvent;
 import net.md_5.bungee.api.event.ServerKickEvent;
+import net.md_5.bungee.api.event.ServerSwitchEvent;
 import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.event.EventHandler;
 import net.md_5.bungee.event.EventPriority;
@@ -25,10 +31,19 @@ final class BackendPlayerRouter implements Listener {
             "§eYour server went offline. Sent you to a fallback lobby.";
 
     private final BackendRegistryService registryService;
+    private final PlayerSessionTracker sessionTracker;
+    private final JoinQueueService joinQueueService;
     private final Logger logger;
 
-    BackendPlayerRouter(BackendRegistryService registryService, Logger logger) {
+    BackendPlayerRouter(
+            BackendRegistryService registryService,
+            PlayerSessionTracker sessionTracker,
+            JoinQueueService joinQueueService,
+            Logger logger
+    ) {
         this.registryService = registryService;
+        this.sessionTracker = sessionTracker;
+        this.joinQueueService = joinQueueService;
         this.logger = logger;
     }
 
@@ -40,6 +55,38 @@ final class BackendPlayerRouter implements Listener {
         if (registryService.isProxyDraining()) {
             event.setCancelled(true);
             event.setCancelReason(TextComponent.fromLegacy(DRAIN_DENY));
+        }
+    }
+
+    @EventHandler
+    public void onPostLogin(PostLoginEvent event) {
+        if (sessionTracker != null && event.getPlayer() != null) {
+            sessionTracker.onConnect(event.getPlayer().getUniqueId());
+        }
+    }
+
+    @EventHandler
+    public void onDisconnect(PlayerDisconnectEvent event) {
+        if (event.getPlayer() == null) {
+            return;
+        }
+        UUID uuid = event.getPlayer().getUniqueId();
+        if (sessionTracker != null) {
+            sessionTracker.onDisconnect(uuid);
+        }
+        if (joinQueueService != null) {
+            joinQueueService.removePlayer(uuid, JoinQueueService.RemovalReason.DISCONNECT);
+        }
+    }
+
+    @EventHandler
+    public void onServerSwitch(ServerSwitchEvent event) {
+        if (joinQueueService != null
+                && event.getPlayer() != null
+                && event.getFrom() != null) {
+            joinQueueService.removePlayer(
+                    event.getPlayer().getUniqueId(),
+                    JoinQueueService.RemovalReason.SERVER_SWITCH);
         }
     }
 

@@ -7,12 +7,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aelion.aero.common.Permissions;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -207,19 +209,73 @@ class AeroOpsCommandsTest {
 
         List<String> maintGroup = AeroCommandService.tabComplete(new String[] {"maintenance", "on", "sky"}, proxy, players);
         assertEquals(Collections.singletonList("skywars"), maintGroup);
+
+        // /ae broadcast <chat|title|actionbar>
+        assertTrue(roots.contains("broadcast"));
+        assertTrue(roots.contains("queue"));
+        List<String> broadcastTypes = AeroCommandService.tabComplete(new String[] {"broadcast", ""}, proxy, players);
+        assertEquals(Arrays.asList("chat", "title", "actionbar"), broadcastTypes);
+
+        List<String> queueActions = AeroCommandService.tabComplete(new String[] {"queue", ""}, proxy, players);
+        assertEquals(Arrays.asList("leave", "status"), queueActions);
+    }
+
+    @Test
+    void broadcastCommandEnforcesPermissionAndParsesTitleSubtitle() {
+        OpsTestPlatform infoOnly = new OpsTestPlatform(false);
+        infoOnly.permissions.clear();
+        infoOnly.permissions.add(Permissions.INFO);
+        AeroCommandService.execute(new String[] {"broadcast", "chat", "Hello"}, infoOnly);
+        assertTrue(infoOnly.lines.stream().anyMatch(l -> l.contains("permission")));
+        assertNull(infoOnly.lastBroadcast.get());
+
+        OpsTestPlatform broadcaster = new OpsTestPlatform(true);
+        broadcaster.permissions.clear();
+        broadcaster.permissions.add(Permissions.BROADCAST);
+        AeroCommandService.execute(
+                new String[] {"broadcast", "title", "<gold>Restarting", "soon|<yellow>Save", "items"},
+                broadcaster);
+        ControlBroadcastRequest captured = broadcaster.lastBroadcast.get();
+        assertEquals(ControlBroadcastRequest.Type.TITLE, captured.resolvedType());
+        assertEquals("<gold>Restarting soon", captured.getMessage());
+        assertEquals("<yellow>Save items", captured.getSubtitle());
+        assertTrue(broadcaster.lines.stream().anyMatch(l -> l.contains("Broadcast")));
+    }
+
+    @Test
+    void queueCommandAllowsQueuedNonAdminPlayerToLeaveOnProxy() {
+        OpsTestPlatform queuedPlayer = new OpsTestPlatform(true);
+        queuedPlayer.permissions.clear();
+        queuedPlayer.senderUuid = UUID.randomUUID();
+        queuedPlayer.senderQueued = true;
+
+        List<String> roots = AeroCommandService.tabComplete(new String[] {""}, queuedPlayer, Collections.emptyList());
+        assertEquals(Collections.singletonList("queue"), roots);
+
+        AeroCommandService.execute(new String[] {"queue", "leave"}, queuedPlayer);
+        assertTrue(queuedPlayer.lines.stream().anyMatch(l -> l.contains("Left join queue")));
+
+        // Rejected on backend
+        OpsTestPlatform backend = new OpsTestPlatform(false);
+        AeroCommandService.execute(new String[] {"queue", "leave"}, backend);
+        assertTrue(backend.lines.stream().anyMatch(l -> l.contains("proxy")));
     }
 
     private static final class OpsTestPlatform implements AeroCommandService.Platform {
         private final boolean proxy;
         private final List<String> lines = new ArrayList<>();
         private final Set<String> permissions = new HashSet<>(Arrays.asList(
-                Permissions.INFO, Permissions.ADMIN, Permissions.CREATE, Permissions.SEND, Permissions.DRAIN));
+                Permissions.INFO, Permissions.ADMIN, Permissions.CREATE,
+                Permissions.SEND, Permissions.DRAIN, Permissions.BROADCAST));
         private final AtomicBoolean asyncRan = new AtomicBoolean(false);
         private final AtomicReference<DrainCommandArgs.DrainRequest> lastDrain = new AtomicReference<>();
         private final AtomicReference<DrainCommandArgs.MaintenanceRequest> lastMaintenance = new AtomicReference<>();
+        private final AtomicReference<ControlBroadcastRequest> lastBroadcast = new AtomicReference<>();
         private List<String> servers = Collections.emptyList();
         private List<String> groups = Collections.emptyList();
         private AeroStatusSnapshot status;
+        private UUID senderUuid;
+        private boolean senderQueued;
 
         private OpsTestPlatform(boolean proxy) {
             this.proxy = proxy;
@@ -295,6 +351,33 @@ class AeroOpsCommandsTest {
         public AeroCommandService.ActionResult setMaintenance(DrainCommandArgs.MaintenanceRequest request) {
             lastMaintenance.set(request);
             return AeroCommandService.ActionResult.ok("Maintenance " + (request.enabled() ? "ON" : "OFF"));
+        }
+
+        @Override
+        public AeroCommandService.ActionResult broadcast(ControlBroadcastRequest request) {
+            lastBroadcast.set(request);
+            return AeroCommandService.ActionResult.ok("Broadcast sent to 2 player(s).");
+        }
+
+        @Override
+        public UUID senderId() {
+            return senderUuid;
+        }
+
+        @Override
+        public boolean isSenderQueued() {
+            return senderQueued;
+        }
+
+        @Override
+        public AeroCommandService.ActionResult leaveQueue() {
+            senderQueued = false;
+            return AeroCommandService.ActionResult.ok("Left join queue for skywars.");
+        }
+
+        @Override
+        public AeroCommandService.ActionResult queueStatus() {
+            return AeroCommandService.ActionResult.ok("Queued for skywars (#1).");
         }
     }
 }

@@ -8,6 +8,7 @@ import com.aelion.aero.common.command.AeroCommandService;
 import com.aelion.aero.common.command.AeroStatusSnapshot;
 import com.aelion.aero.common.command.DrainCommandArgs;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
 import com.aelion.aero.common.util.Strings;
 import java.util.Collections;
 import java.util.List;
@@ -267,6 +268,14 @@ public final class BukkitAeroCommandExecutor implements CommandExecutor, TabComp
                 return bootstrap.setMaintenance(request);
             }
             return AeroCommandService.Platform.super.setMaintenance(request);
+        }
+
+        @Override
+        public AeroCommandService.ActionResult broadcast(ControlBroadcastRequest request) {
+            if (bootstrap != null) {
+                return bootstrap.broadcast(request);
+            }
+            return AeroCommandService.Platform.super.broadcast(request);
         }
     }
 

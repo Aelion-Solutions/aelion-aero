@@ -1,5 +1,7 @@
 package com.aelion.aero.velocity;
 
+import com.aelion.aero.api.FleetGroupSnapshot;
+import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ConnectionTactics;
@@ -49,10 +51,26 @@ final class BackendRegistryService {
     private final Set<String> drainingBackends = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean proxyDraining = new AtomicBoolean(false);
     private final Object applyLock = new Object();
+    private volatile Runnable onAppliedListener;
 
     BackendRegistryService(ProxyServer proxy, Logger logger) {
         this.proxy = proxy;
         this.logger = logger;
+    }
+
+    void setOnAppliedListener(Runnable listener) {
+        this.onAppliedListener = listener;
+    }
+
+    private void notifyApplied() {
+        Runnable listener = this.onAppliedListener;
+        if (listener != null) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                logger.warn("Post-apply listener failed: {}", e.getMessage());
+            }
+        }
     }
 
     BackendRegistry snapshot() {
@@ -84,8 +102,113 @@ final class BackendRegistryService {
         if (draining) {
             drainingBackends.add(s);
         } else {
-            drainingBackends.remove(s);
+            boolean removed = drainingBackends.remove(s);
+            if (removed) {
+                notifyApplied();
+            }
         }
+    }
+
+    /**
+     * Return registered, non-draining, truly joinable candidates belonging to {@code groupKey}
+     * (matched by {@code groupId} or fleet group {@code name}/{@code id}), with {@code virtualAdded}
+     * overlaid on live player counts.
+     */
+    List<ConnectionTactics.Candidate> joinableCandidatesForGroup(
+            String groupKey,
+            Map<String, Integer> virtualAdded,
+            List<FleetGroupSnapshot> fleetGroups
+    ) {
+        if (Strings.isBlank(groupKey)) {
+            return Collections.emptyList();
+        }
+        String needle = groupKey.trim();
+        Set<String> matchedGroupIds = new HashSet<>();
+        Set<String> matchedServerNames = new HashSet<>();
+        matchedGroupIds.add(needle.toLowerCase(Locale.ROOT));
+        if (fleetGroups != null) {
+            for (FleetGroupSnapshot g : fleetGroups) {
+                if (g == null) {
+                    continue;
+                }
+                if (needle.equalsIgnoreCase(g.id()) || needle.equalsIgnoreCase(g.name())) {
+                    if (Strings.isNotBlank(g.id())) {
+                        matchedGroupIds.add(g.id().trim().toLowerCase(Locale.ROOT));
+                    }
+                    if (Strings.isNotBlank(g.name())) {
+                        matchedGroupIds.add(g.name().trim().toLowerCase(Locale.ROOT));
+                    }
+                    for (FleetServerSnapshot m : g.members()) {
+                        if (m != null) {
+                            String proxyName = Strings.isNotBlank(m.proxyName()) ? m.proxyName() : m.name();
+                            String sanitized = sanitizeName(proxyName);
+                            if (!sanitized.isEmpty()) {
+                                matchedServerNames.add(sanitized);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        List<ConnectionTactics.Candidate> all = buildRegisteredCandidates(virtualAdded);
+        List<ConnectionTactics.Candidate> joinable = new ArrayList<>();
+        for (ConnectionTactics.Candidate c : all) {
+            String name = sanitizeName(c.name());
+            if (name.isEmpty() || drainingBackends.contains(name)) {
+                continue;
+            }
+            boolean groupMatches = (Strings.isNotBlank(c.groupId())
+                    && matchedGroupIds.contains(c.groupId().trim().toLowerCase(Locale.ROOT)))
+                    || matchedServerNames.contains(name);
+            if (!groupMatches) {
+                continue;
+            }
+            boolean isJoinable = !c.hasJoinable() || c.joinable();
+            boolean hasCapacity = c.maxPlayers() <= 0 || c.currentPlayers() < c.maxPlayers();
+            if (isJoinable && hasCapacity) {
+                joinable.add(c);
+            }
+        }
+        return joinable;
+    }
+
+    /**
+     * Strictly resolve a currently joinable, non-draining target in {@code groupKey}.
+     * Returns empty if 0 joinable servers exist (allowing callers to enqueue via JoinQueueService).
+     */
+    Optional<RegisteredServer> resolveJoinableGroupTarget(
+            String groupKey,
+            Set<String> excludeNames,
+            Map<String, Integer> virtualAdded,
+            List<FleetGroupSnapshot> fleetGroups
+    ) {
+        if (Strings.isBlank(groupKey)) {
+            return Optional.empty();
+        }
+        Set<String> excluded = normalizeExcludes(excludeNames);
+        List<ConnectionTactics.Candidate> candidates =
+                joinableCandidatesForGroup(groupKey, virtualAdded, fleetGroups);
+        List<ConnectionTactics.Candidate> filtered = new ArrayList<>();
+        String strategy = "balance";
+        for (ConnectionTactics.Candidate c : candidates) {
+            String name = sanitizeName(c.name());
+            if (name.isEmpty() || excluded.contains(name)) {
+                continue;
+            }
+            filtered.add(c);
+            if (Strings.isNotBlank(c.playerDistribution())) {
+                strategy = c.playerDistribution();
+            }
+        }
+        if (filtered.isEmpty()) {
+            return Optional.empty();
+        }
+        ConnectionTactics.Candidate picked = ConnectionTactics.pickMember(
+                filtered, strategy, groupKey.trim(), roundRobin, java.util.concurrent.ThreadLocalRandom.current());
+        if (picked == null) {
+            return Optional.empty();
+        }
+        return proxy.getServer(sanitizeName(picked.name()));
     }
 
     /**
@@ -245,6 +368,7 @@ final class BackendRegistryService {
             parsedByName.put(name, new ParsedBackend(entry, address));
         }
 
+        ApplyResult result;
         synchronized (applyLock) {
             int registered = 0;
             int updated = 0;
@@ -318,8 +442,10 @@ final class BackendRegistryService {
 
             logger.info("Applied backend registry: +{} ~{} -{} (total {})",
                     registered, updated, removed, appliedEntries.size());
-            return new ApplyResult(registered, updated, removed, appliedEntries.size());
+            result = new ApplyResult(registered, updated, removed, appliedEntries.size());
         }
+        notifyApplied();
+        return result;
     }
 
     int evacuateServerForDrain(

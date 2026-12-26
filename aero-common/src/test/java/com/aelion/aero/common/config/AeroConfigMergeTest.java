@@ -230,4 +230,29 @@ class AeroConfigMergeTest {
         assertTrue(cfg.apiWhitelist().isAllowed("Unknown", "com.aelion.plugins.signs.Wall"));
         assertFalse(cfg.apiWhitelist().isAllowed("EvilPlugin", "com.evil.Spy"));
     }
+
+    @Test
+    void identityOverlayPreservesJoinQueueConfigFromOperatorYaml() throws Exception {
+        Files.write(
+                temp.resolve("config.yml"),
+                ("config-version: 1\n"
+                        + "join-queue:\n"
+                        + "  enabled: true\n"
+                        + "  max-wait-seconds: 60\n"
+                        + "  max-queue-size: 350\n"
+                        + "  actionbar-interval-ms: 2000\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(
+                AeroIdentity.pathIn(temp),
+                ("{\n"
+                        + "  \"panelUrl\": \"https://panel.local\",\n"
+                        + "  \"serverId\": \"srv_1\",\n"
+                        + "  \"token\": \"secret\"\n"
+                        + "}\n").getBytes(StandardCharsets.UTF_8));
+
+        AeroConfig cfg = AeroConfigLoader.loadMerged(temp);
+        assertTrue(cfg.joinQueue().enabled());
+        assertEquals(60, cfg.joinQueue().maxWaitSeconds());
+        assertEquals(350, cfg.joinQueue().maxQueueSize());
+        assertEquals(2000L, cfg.joinQueue().actionbarIntervalMs());
+    }
 }

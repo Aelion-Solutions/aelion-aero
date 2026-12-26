@@ -18,7 +18,7 @@ public final class AeroCommandMessages {
     }
 
     public static List<String> help(boolean proxy) {
-        return help(proxy, true, true, true, true, true);
+        return help(proxy, true, true, true, true, true, true);
     }
 
     /**
@@ -27,7 +27,7 @@ public final class AeroCommandMessages {
      * @param canCreate show create-server (proxy only)
      */
     public static List<String> help(boolean proxy, boolean canInfo, boolean canAdmin, boolean canCreate) {
-        return help(proxy, canInfo, canAdmin, canCreate, canAdmin, canAdmin);
+        return help(proxy, canInfo, canAdmin, canCreate, canAdmin, canAdmin, canAdmin);
     }
 
     /**
@@ -44,6 +44,26 @@ public final class AeroCommandMessages {
             boolean canCreate,
             boolean canSend,
             boolean canDrain
+    ) {
+        return help(proxy, canInfo, canAdmin, canCreate, canSend, canDrain, canAdmin);
+    }
+
+    /**
+     * @param canInfo      show read-level verbs (help/info/status/ping/servers/notify/backends)
+     * @param canAdmin     show reload/kick/transfer
+     * @param canCreate    show create-server (proxy only)
+     * @param canSend      show mass transfer (`send`)
+     * @param canDrain     show drain &amp; maintenance verbs
+     * @param canBroadcast show broadcast verb
+     */
+    public static List<String> help(
+            boolean proxy,
+            boolean canInfo,
+            boolean canAdmin,
+            boolean canCreate,
+            boolean canSend,
+            boolean canDrain,
+            boolean canBroadcast
     ) {
         String cmd = AeroConstants.commandRoot(proxy);
         List<String> lines = new ArrayList<>();
@@ -82,7 +102,12 @@ public final class AeroCommandMessages {
                         "/" + cmd + " maintenance <on|off> §8— §7toggle local maintenance mode"));
             }
         }
+        if (canBroadcast) {
+            lines.add(AeroCommandStyle.info(
+                    "/" + cmd + " broadcast <chat|title|actionbar> <message> §8— §7broadcast announcement"));
+        }
         if (proxy && canInfo) {
+            lines.add(AeroCommandStyle.info("/" + cmd + " queue <leave|status> §8— §7manage auto-scale join queue"));
             lines.add(AeroCommandStyle.info("/" + cmd + " notify [on|off] §8— §7toggle fleet change chat"));
             lines.add(AeroCommandStyle.info("/" + cmd + " backends §8— §7list live proxy backends"));
         }
@@ -215,6 +240,17 @@ public final class AeroCommandMessages {
         return AeroCommandStyle.warn(
                 "Usage: /" + AeroConstants.commandRoot(false)
                         + " maintenance <on|off>");
+    }
+
+    public static String broadcastUsage(boolean proxy) {
+        return AeroCommandStyle.warn(
+                "Usage: /" + AeroConstants.commandRoot(proxy)
+                        + " broadcast <chat|title|actionbar> <message> §7(title supports title|subtitle)");
+    }
+
+    public static String queueUsage() {
+        return AeroCommandStyle.warn(
+                "Usage: /" + AeroConstants.COMMAND_PROXY_PRIMARY + " queue <leave|status>");
     }
 
     private static String formatAge(long ageMs) {

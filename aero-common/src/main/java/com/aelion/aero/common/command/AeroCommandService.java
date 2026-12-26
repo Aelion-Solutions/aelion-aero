@@ -11,6 +11,7 @@ import com.aelion.aero.common.api.PanelNotConfiguredException;
 import com.aelion.aero.common.api.ServerInfoResponse;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
+import com.aelion.aero.common.control.ControlBroadcastRequest;
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -178,6 +179,28 @@ public final class AeroCommandService {
         default ActionResult setMaintenance(DrainCommandArgs.MaintenanceRequest request) {
             return ActionResult.error("Maintenance toggle is not supported on this server.");
         }
+
+        /**
+         * Dispatch a broadcast message ({@code /ae broadcast} / {@code /aes broadcast}).
+         */
+        default ActionResult broadcast(ControlBroadcastRequest request) {
+            return ActionResult.error("Broadcast is not supported on this server.");
+        }
+
+        /** Whether the command sender is currently waiting in the proxy auto-scale join queue. */
+        default boolean isSenderQueued() {
+            return false;
+        }
+
+        /** Leave the proxy auto-scale join queue for {@link #senderId()}. */
+        default ActionResult leaveQueue() {
+            return ActionResult.error("Join queue is only available on proxy servers.");
+        }
+
+        /** Inspect join queue status (sender position and/or total queued). */
+        default ActionResult queueStatus() {
+            return ActionResult.error("Join queue is only available on proxy servers.");
+        }
     }
 
     public static final class ActionResult {
@@ -216,13 +239,14 @@ public final class AeroCommandService {
         boolean canCreate = Permissions.allowsCreate(platform::hasPermission);
         boolean canSend = Permissions.allowsSend(platform::hasPermission);
         boolean canDrain = Permissions.allowsDrain(platform::hasPermission);
+        boolean canBroadcast = Permissions.allowsBroadcast(platform::hasPermission);
         switch (sub) {
             case "help":
                 if (!requirePerm(platform, canInfo)) {
                     return;
                 }
                 platform.sendAll(AeroCommandMessages.help(
-                        platform.isProxy(), canInfo, canAdmin, canCreate, canSend, canDrain));
+                        platform.isProxy(), canInfo, canAdmin, canCreate, canSend, canDrain, canBroadcast));
                 break;
             case "info":
                 if (!requirePerm(platform, canInfo)) {
@@ -302,6 +326,15 @@ public final class AeroCommandService {
                 }
                 maintenance(platform, args);
                 break;
+            case "broadcast":
+                if (!requirePerm(platform, canBroadcast)) {
+                    return;
+                }
+                broadcast(platform, args);
+                break;
+            case "queue":
+                queue(platform, args, canInfo);
+                break;
             case "notify":
                 if (!requirePerm(platform, canInfo)) {
                     return;
@@ -352,7 +385,9 @@ public final class AeroCommandService {
                 canAdmin,
                 canCreate,
                 canAdmin,
-                canAdmin);
+                canAdmin,
+                canAdmin,
+                false);
     }
 
     public static List<String> tabComplete(
@@ -366,6 +401,35 @@ public final class AeroCommandService {
             boolean canCreate,
             boolean canSend,
             boolean canDrain
+    ) {
+        return tabComplete(
+                args,
+                proxy,
+                onlinePlayers,
+                liveServers,
+                liveGroups,
+                canInfo,
+                canAdmin,
+                canCreate,
+                canSend,
+                canDrain,
+                canAdmin,
+                false);
+    }
+
+    public static List<String> tabComplete(
+            String[] args,
+            boolean proxy,
+            List<String> onlinePlayers,
+            List<String> liveServers,
+            List<String> liveGroups,
+            boolean canInfo,
+            boolean canAdmin,
+            boolean canCreate,
+            boolean canSend,
+            boolean canDrain,
+            boolean canBroadcast,
+            boolean senderQueued
     ) {
         List<String> servers = liveServers == null ? Collections.emptyList() : liveServers;
         List<String> groups = liveGroups == null ? Collections.emptyList() : liveGroups;
@@ -386,8 +450,13 @@ public final class AeroCommandService {
             if (canDrain) {
                 roots = Stream.concat(roots, Stream.of("drain", "maintenance"));
             }
+            if (canBroadcast) {
+                roots = Stream.concat(roots, Stream.of("broadcast"));
+            }
             if (proxy && canInfo) {
-                roots = Stream.concat(roots, Stream.of("notify", "backends"));
+                roots = Stream.concat(roots, Stream.of("notify", "backends", "queue"));
+            } else if (proxy && senderQueued) {
+                roots = Stream.concat(roots, Stream.of("queue"));
             }
             if (proxy && canCreate) {
                 roots = Stream.concat(roots, Stream.of("create-server"));
@@ -397,6 +466,16 @@ public final class AeroCommandService {
         String sub = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
+            if (canBroadcast && "broadcast".equals(sub)) {
+                return Stream.of("chat", "title", "actionbar")
+                        .filter(s -> s.startsWith(prefix))
+                        .collect(Collectors.toList());
+            }
+            if (proxy && (canInfo || senderQueued) && "queue".equals(sub)) {
+                return Stream.of("leave", "status")
+                        .filter(s -> s.startsWith(prefix))
+                        .collect(Collectors.toList());
+            }
             if (canInfo && "servers".equals(sub)) {
                 return Stream.of("list").filter(s -> s.startsWith(prefix)).collect(Collectors.toList());
             }
@@ -597,7 +676,9 @@ public final class AeroCommandService {
                 Permissions.allowsAdmin(platform::hasPermission),
                 Permissions.allowsCreate(platform::hasPermission),
                 Permissions.allowsSend(platform::hasPermission),
-                Permissions.allowsDrain(platform::hasPermission));
+                Permissions.allowsDrain(platform::hasPermission),
+                Permissions.allowsBroadcast(platform::hasPermission),
+                platform.isSenderQueued());
     }
 
     private static List<String> filterByPrefix(List<String> candidates, String lowerPrefix) {
@@ -803,6 +884,86 @@ public final class AeroCommandService {
                             ? AeroCommandStyle.success(finalResult.message())
                             : AeroCommandStyle.error(finalResult.message())));
         });
+    }
+
+    private static void broadcast(Platform platform, String[] args) {
+        if (args.length < 3 || Strings.isBlank(args[1])) {
+            platform.send(AeroCommandMessages.broadcastUsage(platform.isProxy()));
+            return;
+        }
+        ControlBroadcastRequest.Type type = ControlBroadcastRequest.Type.parse(args[1]);
+        if (type == null) {
+            platform.send(AeroCommandMessages.broadcastUsage(platform.isProxy()));
+            return;
+        }
+        String rawMessage = String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)).trim();
+        if (rawMessage.isEmpty()) {
+            platform.send(AeroCommandMessages.broadcastUsage(platform.isProxy()));
+            return;
+        }
+        ControlBroadcastRequest request = new ControlBroadcastRequest();
+        request.setType(type.wire());
+        if (type == ControlBroadcastRequest.Type.TITLE) {
+            int sep = rawMessage.indexOf('|');
+            if (sep >= 0) {
+                request.setMessage(rawMessage.substring(0, sep).trim());
+                request.setSubtitle(rawMessage.substring(sep + 1).trim());
+            } else {
+                request.setMessage(rawMessage);
+            }
+        } else {
+            request.setMessage(rawMessage);
+        }
+        String validationError = request.validate();
+        if (validationError != null) {
+            platform.send(AeroCommandStyle.error(validationError));
+            return;
+        }
+        ActionResult result;
+        try {
+            result = platform.broadcast(request);
+        } catch (RuntimeException e) {
+            result = ActionResult.error("Broadcast failed: " + e.getMessage());
+        }
+        if (result == null) {
+            result = ActionResult.error("Broadcast failed.");
+        }
+        platform.send(result.isOk()
+                ? AeroCommandStyle.success(result.message())
+                : AeroCommandStyle.error(result.message()));
+    }
+
+    private static void queue(Platform platform, String[] args, boolean canInfo) {
+        if (!platform.isProxy()) {
+            platform.send(AeroCommandMessages.proxyOnly("queue"));
+            return;
+        }
+        if (!canInfo && !platform.isSenderQueued()) {
+            platform.send(AeroCommandMessages.noPermission());
+            return;
+        }
+        String action = args.length < 2 || Strings.isBlank(args[1])
+                ? "status"
+                : args[1].trim().toLowerCase(Locale.ROOT);
+        if ("leave".equals(action)) {
+            if (platform.senderId() == null) {
+                platform.send(AeroCommandStyle.warn("Queue leave is only available to players (not console)."));
+                return;
+            }
+            ActionResult result = platform.leaveQueue();
+            platform.send(result.isOk()
+                    ? AeroCommandStyle.success(result.message())
+                    : AeroCommandStyle.warn(result.message()));
+            return;
+        }
+        if ("status".equals(action)) {
+            ActionResult result = platform.queueStatus();
+            platform.send(result.isOk()
+                    ? AeroCommandStyle.info(result.message())
+                    : AeroCommandStyle.warn(result.message()));
+            return;
+        }
+        platform.send(AeroCommandMessages.queueUsage());
     }
 
     private static String firstNonBlank(String a, String b, String c) {
