@@ -12,6 +12,8 @@ public final class ControlHealthResponse {
     private boolean ok = true;
     private Boolean ready;
     private Boolean draining;
+    private String customState;
+    private Boolean localJoinable;
     private String plugin = AeroConstants.NAME;
     private String version = AeroVersion.VERSION;
     private double[] tps;
@@ -43,6 +45,16 @@ public final class ControlHealthResponse {
 
     public ControlHealthResponse withDraining(boolean draining) {
         this.draining = Boolean.valueOf(draining);
+        return this;
+    }
+
+    public ControlHealthResponse withCustomState(String customState) {
+        this.customState = customState;
+        return this;
+    }
+
+    public ControlHealthResponse withLocalJoinable(Boolean localJoinable) {
+        this.localJoinable = localJoinable;
         return this;
     }
 
@@ -89,6 +101,22 @@ public final class ControlHealthResponse {
 
     public void setDraining(Boolean draining) {
         this.draining = draining;
+    }
+
+    public String getCustomState() {
+        return customState;
+    }
+
+    public void setCustomState(String customState) {
+        this.customState = customState;
+    }
+
+    public Boolean getLocalJoinable() {
+        return localJoinable;
+    }
+
+    public void setLocalJoinable(Boolean localJoinable) {
+        this.localJoinable = localJoinable;
     }
 
     public String getPlugin() {

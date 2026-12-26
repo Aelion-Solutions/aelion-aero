@@ -3,6 +3,7 @@ package com.aelion.aero.api;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Immutable snapshot of one server group from the panel Aero API.
@@ -145,5 +146,33 @@ public final class FleetGroupSnapshot {
      */
     public static FleetGroupSnapshot empty(String id, String name) {
         return new FleetGroupSnapshot(id, name, "", 0, 0, 0, "searching", Collections.emptyList());
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof FleetGroupSnapshot)) {
+            return false;
+        }
+        FleetGroupSnapshot that = (FleetGroupSnapshot) o;
+        return currentPlayers == that.currentPlayers
+                && maxPlayers == that.maxPlayers
+                && memberCount == that.memberCount
+                && Objects.equals(id, that.id)
+                && Objects.equals(name, that.name)
+                && Objects.equals(status, that.status)
+                && Objects.equals(liveStatus, that.liveStatus)
+                && Objects.equals(members, that.members);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+                id, name, status,
+                Integer.valueOf(currentPlayers), Integer.valueOf(maxPlayers),
+                Integer.valueOf(memberCount), liveStatus, members
+        );
     }
 }

@@ -3,12 +3,15 @@ package com.aelion.aero.bukkit;
 import com.aelion.aero.api.AeroFleetService;
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
+import com.aelion.aero.api.FleetSnapshot;
+import com.aelion.aero.bukkit.event.AeroFleetUpdateEvent;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.FleetTransferResolver;
+import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
 import java.io.ByteArrayOutputStream;
@@ -18,6 +21,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -47,6 +51,8 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
     private final FleetSnapshotCache cache;
     private final ApiWhitelistGuard whitelistGuard;
     private final AeroIo aeroIo;
+    private final LocalServerState localState;
+    private final Consumer<FleetSnapshot> bukkitEventBridge;
 
     public BukkitFleetService(
             JavaPlugin plugin,
@@ -54,10 +60,21 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
             Supplier<PanelHttp> panelHttp,
             AeroIo aeroIo
     ) {
+        this(plugin, configRef, panelHttp, aeroIo, new LocalServerState());
+    }
+
+    public BukkitFleetService(
+            JavaPlugin plugin,
+            AtomicReference<AeroConfig> configRef,
+            Supplier<PanelHttp> panelHttp,
+            AeroIo aeroIo,
+            LocalServerState localState
+    ) {
         this.plugin = plugin;
         this.logger = plugin.getLogger();
         this.configRef = configRef;
         this.aeroIo = aeroIo;
+        this.localState = localState == null ? new LocalServerState() : localState;
         Function<AeroConfig, PanelClient> clients = config -> {
             PanelHttp http = panelHttp == null ? null : panelHttp.get();
             return http == null ? null : http.panelClient(config);
@@ -72,6 +89,7 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
                         logger.log(Level.WARNING, message, thrown);
                     }
                 });
+        this.bukkitEventBridge = this::dispatchFleetUpdateEvent;
         this.whitelistGuard = new ApiWhitelistGuard(
                 () -> {
                     AeroConfig cfg = configRef.get();
@@ -108,13 +126,45 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
     public void start() {
         plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
         plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, BUNGEE_CHANNEL, this);
+        cache.addListener(bukkitEventBridge);
         cache.start(aeroIo);
     }
 
     public void stop() {
+        cache.removeListener(bukkitEventBridge);
         cache.stop();
         plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
         plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, BUNGEE_CHANNEL, this);
+    }
+
+    FleetSnapshotCache cache() {
+        return cache;
+    }
+
+    LocalServerState localState() {
+        return localState;
+    }
+
+    private void dispatchFleetUpdateEvent(final FleetSnapshot snapshot) {
+        if (!plugin.isEnabled()) {
+            return;
+        }
+        if (Bukkit.isPrimaryThread()) {
+            plugin.getServer().getPluginManager().callEvent(new AeroFleetUpdateEvent(snapshot));
+            return;
+        }
+        try {
+            plugin.getServer().getScheduler().runTask(plugin, new Runnable() {
+                @Override
+                public void run() {
+                    if (plugin.isEnabled()) {
+                        plugin.getServer().getPluginManager().callEvent(new AeroFleetUpdateEvent(snapshot));
+                    }
+                }
+            });
+        } catch (RuntimeException ignored) {
+            // Plugin disabled concurrently while scheduling.
+        }
     }
 
     public String lastError() {
@@ -204,6 +254,60 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         FleetServerSnapshot member = FleetTransferResolver.pickJoinableMember(group);
         String proxy = FleetTransferResolver.proxyNameOf(member);
         return connectPlayerInternal(playerId, proxy);
+    }
+
+    @Override
+    public FleetSnapshot snapshot() {
+        whitelistGuard.checkAccess("snapshot", true);
+        return cache.snapshot();
+    }
+
+    @Override
+    public void addFleetListener(Consumer<FleetSnapshot> listener) {
+        whitelistGuard.checkAccess("addFleetListener", true);
+        cache.addListener(listener);
+    }
+
+    @Override
+    public void removeFleetListener(Consumer<FleetSnapshot> listener) {
+        whitelistGuard.checkAccess("removeFleetListener", true);
+        cache.removeListener(listener);
+    }
+
+    @Override
+    public void setLocalJoinable(boolean joinable) {
+        whitelistGuard.checkAccess("setLocalJoinable", false);
+        localState.setLocalJoinable(joinable);
+    }
+
+    @Override
+    public void clearLocalJoinable() {
+        whitelistGuard.checkAccess("clearLocalJoinable", false);
+        localState.clearLocalJoinable();
+    }
+
+    @Override
+    public Boolean getLocalJoinable() {
+        whitelistGuard.checkAccess("getLocalJoinable", true);
+        return localState.localJoinable();
+    }
+
+    @Override
+    public void setLocalState(String state) {
+        whitelistGuard.checkAccess("setLocalState", false);
+        localState.setLocalState(state);
+    }
+
+    @Override
+    public void clearLocalState() {
+        whitelistGuard.checkAccess("clearLocalState", false);
+        localState.clearLocalState();
+    }
+
+    @Override
+    public String getLocalState() {
+        whitelistGuard.checkAccess("getLocalState", true);
+        return localState.customState();
     }
 
     private boolean connectPlayerInternal(final UUID playerId, final String proxyServerName) {

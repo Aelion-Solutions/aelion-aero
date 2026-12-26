@@ -7,42 +7,63 @@ import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.api.PanelNotConfiguredException;
 import com.aelion.aero.common.api.SelfStatusRequest;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.fleet.LocalServerState;
+import java.util.Objects;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Periodically pushes live MOTD, player counts, TPS/MSPT telemetry, and drain state to
+ * Periodically pushes live MOTD, player counts, TPS/MSPT telemetry, drain state, and
+ * plugin-reported {@code customState} / {@code localJoinable} to
  * {@code POST /api/aero/v1/self/status}.
+ *
+ * <p>Plugin state changes trigger a coalesced/debounced early push ({@value #DEFAULT_DEBOUNCE_MS}ms)
+ * so the panel and lobby signs reflect transitions like {@code INGAME} / unjoinable within
+ * milliseconds without waiting for the next 3s tick or firing duplicate requests for back-to-back
+ * setters.
  *
  * <p>Runs on {@link AeroIo}, not the Bukkit primary thread.
  */
 public final class SelfStatusReporter {
 
+    static final long DEFAULT_DEBOUNCE_MS = 50L;
     private static final long PERIOD_MS = 3_000L;
     private static final long HEARTBEAT_INTERVAL_MS = 30_000L;
     private static final long MAX_BACKOFF_MS = 30_000L;
     private static final double TPS_SIGNIFICANT_DELTA = 1.0;
 
     private final AtomicReference<AeroConfig> configRef;
-    private final MotdTracker motdTracker;
-    private final OnlineRoster roster;
-    private final ServerTelemetryCollector telemetryCollector;
-    private final BukkitDrainManager drainManager;
-    private final Supplier<PanelHttp> panelHttp;
+    private final Supplier<String> motdSupplier;
+    private final IntSupplier onlinePlayersSupplier;
+    private final IntSupplier maxPlayersSupplier;
+    private final Supplier<ServerTelemetryCollector.Snapshot> telemetrySupplier;
+    private final BooleanSupplier drainingSupplier;
+    private final LocalServerState localState;
+    private final Function<AeroConfig, PanelClient> clientFactory;
     private final AeroIo aeroIo;
     private final Logger logger;
+    private final long debounceMs;
+
     private final AtomicBoolean pushInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean debouncedScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean dirtyDuringPush = new AtomicBoolean(false);
     private final AtomicReference<ScheduledFuture<?>> taskRef = new AtomicReference<ScheduledFuture<?>>();
+    private final AtomicReference<ScheduledFuture<?>> debounceTaskRef = new AtomicReference<ScheduledFuture<?>>();
 
     private volatile String lastMotdSent;
     private volatile int lastPlayersSent = Integer.MIN_VALUE;
     private volatile int lastMaxSent = Integer.MIN_VALUE;
     private volatile Boolean lastDrainingSent;
+    private volatile Boolean lastLocalJoinableSent;
+    private volatile String lastCustomStateSent;
     private volatile double lastTps1mSent = Double.NaN;
     private volatile long lastPushAtMs;
     private volatile int consecutiveFailures;
@@ -50,22 +71,57 @@ public final class SelfStatusReporter {
 
     SelfStatusReporter(
             AtomicReference<AeroConfig> configRef,
-            MotdTracker motdTracker,
-            OnlineRoster roster,
-            ServerTelemetryCollector telemetryCollector,
-            BukkitDrainManager drainManager,
-            Supplier<PanelHttp> panelHttp,
+            final MotdTracker motdTracker,
+            final OnlineRoster roster,
+            final ServerTelemetryCollector telemetryCollector,
+            final BukkitDrainManager drainManager,
+            LocalServerState localState,
+            final Supplier<PanelHttp> panelHttp,
             AeroIo aeroIo,
             Logger logger
     ) {
+        this(
+                configRef,
+                () -> motdTracker == null ? "" : motdTracker.motd(),
+                () -> roster == null ? 0 : roster.size(),
+                () -> roster == null ? 0 : roster.maxPlayers(),
+                () -> telemetryCollector == null ? null : telemetryCollector.snapshot(),
+                () -> drainManager != null && drainManager.isDraining(),
+                localState,
+                cfg -> {
+                    PanelHttp http = panelHttp == null ? null : panelHttp.get();
+                    return http == null ? null : http.panelClient(cfg);
+                },
+                aeroIo,
+                logger,
+                DEFAULT_DEBOUNCE_MS
+        );
+    }
+
+    SelfStatusReporter(
+            AtomicReference<AeroConfig> configRef,
+            Supplier<String> motdSupplier,
+            IntSupplier onlinePlayersSupplier,
+            IntSupplier maxPlayersSupplier,
+            Supplier<ServerTelemetryCollector.Snapshot> telemetrySupplier,
+            BooleanSupplier drainingSupplier,
+            LocalServerState localState,
+            Function<AeroConfig, PanelClient> clientFactory,
+            AeroIo aeroIo,
+            Logger logger,
+            long debounceMs
+    ) {
         this.configRef = configRef;
-        this.motdTracker = motdTracker;
-        this.roster = roster;
-        this.telemetryCollector = telemetryCollector;
-        this.drainManager = drainManager;
-        this.panelHttp = panelHttp;
+        this.motdSupplier = motdSupplier;
+        this.onlinePlayersSupplier = onlinePlayersSupplier;
+        this.maxPlayersSupplier = maxPlayersSupplier;
+        this.telemetrySupplier = telemetrySupplier;
+        this.drainingSupplier = drainingSupplier;
+        this.localState = localState == null ? new LocalServerState() : localState;
+        this.clientFactory = clientFactory;
         this.aeroIo = aeroIo;
-        this.logger = logger;
+        this.logger = logger == null ? Logger.getLogger(SelfStatusReporter.class.getName()) : logger;
+        this.debounceMs = Math.max(1L, debounceMs);
     }
 
     public synchronized void start() {
@@ -87,6 +143,12 @@ public final class SelfStatusReporter {
         if (existing != null) {
             existing.cancel(false);
         }
+        ScheduledFuture<?> pendingDebounce = debounceTaskRef.getAndSet(null);
+        if (pendingDebounce != null) {
+            pendingDebounce.cancel(false);
+        }
+        debouncedScheduled.set(false);
+        dirtyDuringPush.set(false);
     }
 
     /**
@@ -108,33 +170,70 @@ public final class SelfStatusReporter {
         }
     }
 
+    /**
+     * Trigger a coalesced/debounced early status push (e.g., when a plugin updates
+     * {@code localState} or {@code localJoinable}). Multiple rapid calls coalesce into a single
+     * HTTP POST within {@link #debounceMs} milliseconds.
+     */
+    void triggerDebounced() {
+        if (aeroIo == null) {
+            return;
+        }
+        if (pushInFlight.get()) {
+            dirtyDuringPush.set(true);
+        }
+        if (!debouncedScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            ScheduledFuture<?> future = aeroIo.executor().schedule(new Runnable() {
+                @Override
+                public void run() {
+                    debouncedScheduled.set(false);
+                    schedulePush(true);
+                }
+            }, debounceMs, TimeUnit.MILLISECONDS);
+            debounceTaskRef.set(future);
+        } catch (RuntimeException ignored) {
+            debouncedScheduled.set(false);
+        }
+    }
+
     private void schedulePush(boolean force) {
         long nowMs = System.currentTimeMillis();
         if (!force && nowMs < nextAllowedAttemptAtMs) {
             return;
         }
         AeroConfig config = configRef.get();
-        if (config == null || !config.isPanelConfigured() || pushInFlight.get()) {
-            return;
-        }
-        final String motd = motdTracker.motd();
-        final int players = roster.size();
-        final int max = roster.maxPlayers();
-        final boolean draining = drainManager != null && drainManager.isDraining();
-        final ServerTelemetryCollector.Snapshot telemetry =
-                telemetryCollector == null ? null : telemetryCollector.snapshot();
-        final double tps1m = telemetry == null ? Double.NaN : telemetry.tps1m;
-
-        if (!force && unchanged(motd, players, max, draining, tps1m, nowMs)) {
+        if (config == null || !config.isPanelConfigured()) {
             return;
         }
         if (!pushInFlight.compareAndSet(false, true)) {
+            if (force) {
+                dirtyDuringPush.set(true);
+            }
             return;
         }
         try {
-            pushStatus(config, motd, players, max, draining, telemetry, nowMs);
+            final String motd = motdSupplier == null ? "" : nonNull(motdSupplier.get());
+            final int players = onlinePlayersSupplier == null ? 0 : onlinePlayersSupplier.getAsInt();
+            final int max = maxPlayersSupplier == null ? 0 : maxPlayersSupplier.getAsInt();
+            final boolean draining = drainingSupplier != null && drainingSupplier.getAsBoolean();
+            final Boolean localJoinable = localState.localJoinable();
+            final String customState = localState.customState();
+            final ServerTelemetryCollector.Snapshot telemetry =
+                    telemetrySupplier == null ? null : telemetrySupplier.get();
+            final double tps1m = telemetry == null ? Double.NaN : telemetry.tps1m;
+
+            if (!force && unchanged(motd, players, max, draining, localJoinable, customState, tps1m, nowMs)) {
+                return;
+            }
+            pushStatus(config, motd, players, max, draining, localJoinable, customState, telemetry, nowMs);
         } finally {
             pushInFlight.set(false);
+            if (dirtyDuringPush.compareAndSet(true, false)) {
+                triggerDebounced();
+            }
         }
     }
 
@@ -143,6 +242,8 @@ public final class SelfStatusReporter {
             int players,
             int max,
             boolean draining,
+            Boolean localJoinable,
+            String customState,
             double tps1m,
             long nowMs
     ) {
@@ -150,6 +251,12 @@ public final class SelfStatusReporter {
             return false;
         }
         if (lastDrainingSent == null || lastDrainingSent.booleanValue() != draining) {
+            return false;
+        }
+        if (!Objects.equals(lastLocalJoinableSent, localJoinable)) {
+            return false;
+        }
+        if (!Objects.equals(lastCustomStateSent, customState)) {
             return false;
         }
         if (!Double.isNaN(tps1m) && !Double.isNaN(lastTps1mSent)
@@ -165,18 +272,21 @@ public final class SelfStatusReporter {
             int players,
             int max,
             boolean draining,
+            Boolean localJoinable,
+            String customState,
             ServerTelemetryCollector.Snapshot telemetry,
             long nowMs
     ) {
         try {
-            PanelHttp http = panelHttp == null ? null : panelHttp.get();
-            if (http == null) {
+            PanelClient client = clientFactory == null ? null : clientFactory.apply(cfg);
+            if (client == null) {
                 return;
             }
-            PanelClient client = http.panelClient(cfg);
             SelfStatusRequest req = new SelfStatusRequest(motd, players, max);
             req.setDraining(Boolean.valueOf(draining));
-            req.setJoinable(Boolean.valueOf(!draining));
+            req.setJoinable(Boolean.valueOf(localState.effectiveJoinable(draining, players, max)));
+            req.setLocalJoinable(localJoinable);
+            req.setCustomState(customState);
             if (telemetry != null) {
                 req.setTps(telemetry.tpsArray());
                 req.setMspt(telemetry.mspt);
@@ -188,6 +298,8 @@ public final class SelfStatusReporter {
             lastPlayersSent = players;
             lastMaxSent = max;
             lastDrainingSent = Boolean.valueOf(draining);
+            lastLocalJoinableSent = localJoinable;
+            lastCustomStateSent = customState;
             lastTps1mSent = telemetry == null ? Double.NaN : telemetry.tps1m;
             lastPushAtMs = nowMs;
             consecutiveFailures = 0;
@@ -208,5 +320,9 @@ public final class SelfStatusReporter {
         int shift = Math.min(failures, 4);
         long backoffMs = Math.min(MAX_BACKOFF_MS, PERIOD_MS << shift);
         nextAllowedAttemptAtMs = System.currentTimeMillis() + backoffMs;
+    }
+
+    private static String nonNull(String value) {
+        return value == null ? "" : value;
     }
 }

@@ -2,6 +2,7 @@ package com.aelion.aero.bukkit;
 
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
+import com.aelion.aero.bukkit.event.AeroDrainEvent;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.ControlDrainRequest;
 import com.aelion.aero.common.control.ControlDrainResponse;
@@ -58,6 +59,8 @@ final class BukkitDrainManager implements Listener {
     private final AtomicBoolean draining = new AtomicBoolean(false);
     private final AtomicInteger remainingSeconds = new AtomicInteger(0);
     private volatile String denyMessage = DEFAULT_DENY_MESSAGE;
+    private volatile String currentReason = "";
+    private volatile String currentTargetGroup;
     private BukkitTask countdownTask;
 
     BukkitDrainManager(
@@ -100,10 +103,16 @@ final class BukkitDrainManager implements Listener {
         ControlDrainRequest req = request == null ? new ControlDrainRequest() : request;
         if (req.isCancel()) {
             cancelCountdown();
-            draining.set(false);
+            boolean wasDraining = draining.getAndSet(false);
             remainingSeconds.set(0);
+            String cancelReason = Strings.isBlank(req.getReason()) ? "cancelled" : req.getReason().trim();
+            currentReason = "";
+            currentTargetGroup = null;
             notifyStateChanged();
-            logger.info("Graceful drain cancelled via control API");
+            if (wasDraining) {
+                fireDrainEvent(false, cancelReason, 0, null);
+            }
+            logger.info("Graceful drain cancelled");
             return ControlDrainResponse.of(false, Bukkit.getOnlinePlayers().size(), 0, null, "drain cancelled");
         }
 
@@ -117,13 +126,19 @@ final class BukkitDrainManager implements Listener {
         final String kickReason = Strings.isBlank(req.getKickMessage())
                 ? DEFAULT_KICK_MESSAGE
                 : req.getKickMessage().trim();
+        final String eventReason = Strings.isNotBlank(req.getReason())
+                ? req.getReason().trim()
+                : (Strings.isNotBlank(req.getMessage()) ? req.getMessage().trim() : "drain");
         this.denyMessage = kickReason;
         final String targetServer = Strings.isBlank(req.getTargetServer()) ? null : req.getTargetServer().trim();
         final String targetGroup = Strings.isBlank(req.getTargetGroup()) ? null : req.getTargetGroup().trim();
+        this.currentReason = eventReason;
+        this.currentTargetGroup = targetGroup;
         final boolean showTitle = req.shouldBroadcastTitle();
         final boolean shutdownAfter = req.shouldShutdownAfterDrain();
 
         notifyStateChanged();
+        fireDrainEvent(true, eventReason, countdown, targetGroup);
         logger.info("Graceful drain started (countdown=" + countdown + "s, online="
                 + Bukkit.getOnlinePlayers().size() + ")");
 
@@ -402,6 +417,18 @@ final class BukkitDrainManager implements Listener {
             } catch (RuntimeException ignored) {
                 // best effort
             }
+        }
+    }
+
+    private void fireDrainEvent(boolean isDraining, String reason, int countdownSec, String targetGroup) {
+        if (!plugin.isEnabled()) {
+            return;
+        }
+        try {
+            plugin.getServer().getPluginManager().callEvent(
+                    new AeroDrainEvent(isDraining, reason, countdownSec, targetGroup));
+        } catch (RuntimeException ignored) {
+            // Event listener failure must not abort drain flow.
         }
     }
 }

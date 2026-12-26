@@ -1,0 +1,187 @@
+package com.aelion.aero.bukkit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.aelion.aero.common.AeroIo;
+import com.aelion.aero.common.api.CreateGroupRequest;
+import com.aelion.aero.common.api.CreateGroupResponse;
+import com.aelion.aero.common.api.CreateServerRequest;
+import com.aelion.aero.common.api.CreateServerResponse;
+import com.aelion.aero.common.api.GroupInfoResponse;
+import com.aelion.aero.common.api.PanelClient;
+import com.aelion.aero.common.api.PanelHealthResponse;
+import com.aelion.aero.common.api.SelfStatusRequest;
+import com.aelion.aero.common.api.ServerInfoResponse;
+import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.fleet.LocalServerState;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Logger;
+import org.junit.jupiter.api.Test;
+
+class SelfStatusReporterDebounceTest {
+
+    @Test
+    void coalescesRapidLocalStateAndJoinableMutationsIntoSingleEarlyPush() throws Exception {
+        AeroConfig cfg = new AeroConfig(
+                "https://panel.example", "srv-1", "token-1", AeroConfig.ControlConfig.disabled());
+        AtomicReference<AeroConfig> configRef = new AtomicReference<>(cfg);
+
+        List<SelfStatusRequest> pushed = new CopyOnWriteArrayList<>();
+        CountDownLatch firstPush = new CountDownLatch(1);
+        CountDownLatch secondPush = new CountDownLatch(2);
+
+        PanelClient stubClient = new StubStatusClient(req -> {
+            pushed.add(req);
+            firstPush.countDown();
+            secondPush.countDown();
+        });
+
+        try (AeroIo io = new AeroIo()) {
+            LocalServerState localState = new LocalServerState();
+            SelfStatusReporter reporter = new SelfStatusReporter(
+                    configRef,
+                    () -> "BedWars Arena",
+                    () -> 4,
+                    () -> 16,
+                    () -> new ServerTelemetryCollector.Snapshot(20.0, 20.0, 20.0, 4.5, 256L, 1024L),
+                    () -> false,
+                    localState,
+                    c -> stubClient,
+                    io,
+                    Logger.getLogger("test"),
+                    40L);
+            localState.setOnChangeListener(reporter::triggerDebounced);
+
+            // Two rapid consecutive updates should coalesce into ONE early push well under 1s.
+            localState.setLocalState("ingame");
+            localState.setLocalJoinable(false);
+
+            assertTrue(firstPush.await(1, TimeUnit.SECONDS), "expected early debounced push");
+            // Brief settle to prove no duplicate second push was emitted for the same burst.
+            Thread.sleep(100L);
+            assertEquals(1, pushed.size());
+            SelfStatusRequest req1 = pushed.get(0);
+            assertEquals("INGAME", req1.getCustomState());
+            assertEquals(Boolean.FALSE, req1.getLocalJoinable());
+            assertEquals(Boolean.FALSE, req1.getJoinable());
+            assertEquals(4, req1.getCurrentPlayers());
+
+            // Clearing both should coalesce into a second push restoring automatic joinability.
+            localState.clearLocalState();
+            localState.clearLocalJoinable();
+
+            assertTrue(secondPush.await(1, TimeUnit.SECONDS), "expected second debounced push");
+            Thread.sleep(100L);
+            assertEquals(2, pushed.size());
+            SelfStatusRequest req2 = pushed.get(1);
+            assertNull(req2.getCustomState());
+            assertNull(req2.getLocalJoinable());
+            assertEquals(Boolean.TRUE, req2.getJoinable());
+        }
+    }
+
+    @Test
+    void retriesWithLatestStateWhenMutatedWhilePushInFlight() throws Exception {
+        AeroConfig cfg = new AeroConfig(
+                "https://panel.example", "srv-1", "token-1", AeroConfig.ControlConfig.disabled());
+        AtomicReference<AeroConfig> configRef = new AtomicReference<>(cfg);
+
+        List<SelfStatusRequest> pushed = new CopyOnWriteArrayList<>();
+        CountDownLatch inFirstPush = new CountDownLatch(1);
+        CountDownLatch releaseFirstPush = new CountDownLatch(1);
+        CountDownLatch twoPushesDone = new CountDownLatch(2);
+
+        PanelClient stubClient = new StubStatusClient(req -> {
+            pushed.add(req);
+            if (pushed.size() == 1) {
+                inFirstPush.countDown();
+                try {
+                    releaseFirstPush.await(2, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            twoPushesDone.countDown();
+        });
+
+        try (AeroIo io = new AeroIo()) {
+            LocalServerState localState = new LocalServerState();
+            SelfStatusReporter reporter = new SelfStatusReporter(
+                    configRef,
+                    () -> "Arena",
+                    () -> 2,
+                    () -> 16,
+                    () -> null,
+                    () -> false,
+                    localState,
+                    c -> stubClient,
+                    io,
+                    Logger.getLogger("test"),
+                    25L);
+            localState.setOnChangeListener(reporter::triggerDebounced);
+
+            localState.setLocalState("STARTING");
+            assertTrue(inFirstPush.await(1, TimeUnit.SECONDS));
+
+            // Mutate while the first HTTP POST is still in flight.
+            localState.setLocalState("INGAME");
+            localState.setLocalJoinable(false);
+            releaseFirstPush.countDown();
+
+            assertTrue(twoPushesDone.await(1, TimeUnit.SECONDS));
+            assertEquals("STARTING", pushed.get(0).getCustomState());
+            SelfStatusRequest latest = pushed.get(pushed.size() - 1);
+            assertEquals("INGAME", latest.getCustomState());
+            assertEquals(Boolean.FALSE, latest.getLocalJoinable());
+        }
+    }
+
+    private static final class StubStatusClient implements PanelClient {
+        private final java.util.function.Consumer<SelfStatusRequest> onPost;
+
+        private StubStatusClient(java.util.function.Consumer<SelfStatusRequest> onPost) {
+            this.onPost = onPost;
+        }
+
+        @Override
+        public void postSelfStatus(SelfStatusRequest request) {
+            onPost.accept(request);
+        }
+
+        @Override
+        public PanelHealthResponse ping() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public ServerInfoResponse getServerInfo() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<ServerInfoResponse> listServers() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public List<GroupInfoResponse> listGroups() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public CreateServerResponse createServer(CreateServerRequest request) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public CreateGroupResponse createGroup(CreateGroupRequest request) {
+            throw new UnsupportedOperationException();
+        }
+    }
+}

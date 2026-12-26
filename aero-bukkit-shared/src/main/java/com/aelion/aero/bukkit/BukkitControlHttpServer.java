@@ -14,6 +14,7 @@ import com.aelion.aero.common.control.ControlPlayersResponse;
 import com.aelion.aero.common.control.ControlShutdownResponse;
 import com.aelion.aero.common.control.ControlTransferRequest;
 import com.aelion.aero.common.control.ControlTransferResolver;
+import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.json.AeroJson;
 import com.aelion.aero.common.util.Strings;
 import com.sun.net.httpserver.Headers;
@@ -61,6 +62,8 @@ final class BukkitControlHttpServer {
     private volatile Supplier<PanelClient> panelClientSupplier;
     private volatile ServerTelemetryCollector telemetryCollector;
     private volatile BukkitDrainManager drainManager;
+    private volatile LocalServerState localState;
+    private volatile String boundAddress = "";
     private HttpServer server;
     private ExecutorService executor;
 
@@ -72,6 +75,7 @@ final class BukkitControlHttpServer {
             OnlineRoster roster,
             ServerTelemetryCollector telemetryCollector,
             BukkitDrainManager drainManager,
+            LocalServerState localState,
             BooleanSupplier readySupplier
     ) {
         this.plugin = plugin;
@@ -82,7 +86,20 @@ final class BukkitControlHttpServer {
         this.roster = roster;
         this.telemetryCollector = telemetryCollector;
         this.drainManager = drainManager;
+        this.localState = localState;
         this.readySupplier = readySupplier == null ? () -> true : readySupplier;
+    }
+
+    void setLocalState(LocalServerState localState) {
+        this.localState = localState;
+    }
+
+    synchronized boolean isListening() {
+        return server != null;
+    }
+
+    String bindAddress() {
+        return boundAddress;
     }
 
     void setRoster(OnlineRoster roster) {
@@ -206,6 +223,7 @@ final class BukkitControlHttpServer {
         created.start();
         this.server = created;
         this.executor = pool;
+        this.boundAddress = control.bind() + ":" + created.getAddress().getPort();
         logger.info("Aero control API listening on " + control.bind() + ":" + control.port());
     }
 
@@ -214,6 +232,7 @@ final class BukkitControlHttpServer {
             server.stop(0);
             server = null;
         }
+        this.boundAddress = "";
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
@@ -229,6 +248,11 @@ final class BukkitControlHttpServer {
         ControlHealthResponse resp = ControlHealthResponse.ok();
         BukkitDrainManager drain = drainManager;
         resp.withDraining(drain != null && drain.isDraining());
+        LocalServerState state = localState;
+        if (state != null) {
+            resp.withCustomState(state.customState());
+            resp.withLocalJoinable(state.localJoinable());
+        }
         OnlineRoster currentRoster = roster;
         if (currentRoster != null) {
             resp.withPlayers(currentRoster.size(), currentRoster.maxPlayers());

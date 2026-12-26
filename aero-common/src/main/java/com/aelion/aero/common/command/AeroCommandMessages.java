@@ -7,6 +7,7 @@ import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Shared operator-facing strings for /ae (proxy) and /aes (backend) commands (legacy § colors + prefix).
@@ -17,21 +18,40 @@ public final class AeroCommandMessages {
     }
 
     public static List<String> help(boolean proxy) {
-        return help(proxy, true, true, true);
+        return help(proxy, true, true, true, true, true);
     }
 
     /**
-     * @param canInfo  show read-level verbs (help/info/ping/servers/notify/backends)
+     * @param canInfo  show read-level verbs (help/info/status/ping/servers/notify/backends)
      * @param canAdmin show reload/kick/transfer
      * @param canCreate show create-server (proxy only)
      */
     public static List<String> help(boolean proxy, boolean canInfo, boolean canAdmin, boolean canCreate) {
+        return help(proxy, canInfo, canAdmin, canCreate, canAdmin, canAdmin);
+    }
+
+    /**
+     * @param canInfo   show read-level verbs (help/info/status/ping/servers/notify/backends)
+     * @param canAdmin  show reload/kick/transfer
+     * @param canCreate show create-server (proxy only)
+     * @param canSend   show mass transfer (`send`)
+     * @param canDrain  show drain &amp; maintenance verbs
+     */
+    public static List<String> help(
+            boolean proxy,
+            boolean canInfo,
+            boolean canAdmin,
+            boolean canCreate,
+            boolean canSend,
+            boolean canDrain
+    ) {
         String cmd = AeroConstants.commandRoot(proxy);
         List<String> lines = new ArrayList<>();
         lines.add(AeroCommandStyle.success(AeroConstants.NAME + " §fv" + AeroVersion.VERSION));
         if (canInfo) {
             lines.add(AeroCommandStyle.info("/" + cmd + " help §8— §7show this help"));
-            lines.add(AeroCommandStyle.info("/" + cmd + " info §8— §7plugin and panel status"));
+            lines.add(AeroCommandStyle.info("/" + cmd + " info §8— §7plugin and panel config"));
+            lines.add(AeroCommandStyle.info("/" + cmd + " status §8— §7live operator diagnostics"));
         }
         if (canAdmin) {
             lines.add(AeroCommandStyle.info("/" + cmd + " reload §8— §7reload config"));
@@ -45,6 +65,23 @@ public final class AeroCommandMessages {
             lines.add(AeroCommandStyle.info(
                     "/" + cmd + " transfer <player> server=<id|name>|group=<id|name> §8— §7move a player"));
         }
+        if (canSend) {
+            lines.add(AeroCommandStyle.info(
+                    "/" + cmd + " send <all|server:<name>|group:<name>> <target> §8— §7mass-transfer players"));
+        }
+        if (canDrain) {
+            if (proxy) {
+                lines.add(AeroCommandStyle.info(
+                        "/" + cmd + " drain <server|group> [targetGroup] [countdownSec] §8— §7graceful drain"));
+                lines.add(AeroCommandStyle.info(
+                        "/" + cmd + " maintenance <on|off> [group] §8— §7toggle maintenance mode"));
+            } else {
+                lines.add(AeroCommandStyle.info(
+                        "/" + cmd + " drain [targetGroup|cancel] [countdownSec] §8— §7graceful drain"));
+                lines.add(AeroCommandStyle.info(
+                        "/" + cmd + " maintenance <on|off> §8— §7toggle local maintenance mode"));
+            }
+        }
         if (proxy && canInfo) {
             lines.add(AeroCommandStyle.info("/" + cmd + " notify [on|off] §8— §7toggle fleet change chat"));
             lines.add(AeroCommandStyle.info("/" + cmd + " backends §8— §7list live proxy backends"));
@@ -54,6 +91,143 @@ public final class AeroCommandMessages {
                     "/" + cmd + " create-server name=<n> template=<tpl> §8— §7or software=+version="));
         }
         return lines;
+    }
+
+    public static List<String> formatStatus(AeroStatusSnapshot status, boolean proxy) {
+        List<String> lines = new ArrayList<>();
+        lines.add(AeroCommandStyle.success(
+                AeroConstants.NAME + " §fv" + AeroVersion.VERSION
+                        + " §8— §7Status (" + (proxy ? "proxy" : "backend") + ")"));
+
+        String controlSummary;
+        if (!status.controlEnabled()) {
+            controlSummary = "disabled";
+        } else {
+            String bind = Strings.isBlank(status.controlBindAddress()) ? "(unknown)" : status.controlBindAddress();
+            controlSummary = (status.controlListening() ? "§alistening" : "§cnot bound") + " §7(" + bind + ")";
+        }
+        lines.add(AeroCommandStyle.label("control", controlSummary));
+
+        String panelSummary;
+        if (!status.panelConfigured()) {
+            panelSummary = "§e(not configured)";
+        } else {
+            String host = Strings.isBlank(status.panelHost()) ? "(configured)" : status.panelHost();
+            String rtt = status.panelLastRttMillis() >= 0L
+                    ? status.panelLastRttMillis() + "ms"
+                    : "n/a";
+            panelSummary = host + " §8| §7rtt: §f" + rtt;
+        }
+        lines.add(AeroCommandStyle.label("panel", panelSummary));
+
+        String cacheAge = status.fleetCacheAgeMillis() >= 0L
+                ? formatAge(status.fleetCacheAgeMillis())
+                : "n/a";
+        String etagSummary;
+        double ratio = status.etagHitRatio();
+        if (ratio < 0.0) {
+            etagSummary = "n/a";
+        } else {
+            etagSummary = String.format(
+                    Locale.ROOT,
+                    "%.1f%% (%d/%d)",
+                    ratio * 100.0,
+                    status.fleetEtagHits(),
+                    status.fleetTotalConditionalRequests());
+        }
+        lines.add(AeroCommandStyle.label(
+                "fleet",
+                status.registeredBackends() + " backend(s), "
+                        + status.registeredGroups() + " group(s) §8| §7cache: §f" + cacheAge
+                        + " §8| §7304: §f" + etagSummary));
+
+        StringBuilder perf = new StringBuilder();
+        if (status.tps1m() != null) {
+            perf.append("TPS 1m §f").append(String.format(Locale.ROOT, "%.2f", status.tps1m().doubleValue()));
+        }
+        if (status.mspt() != null) {
+            if (perf.length() > 0) {
+                perf.append(" §8| §7");
+            }
+            perf.append("MSPT §f").append(String.format(Locale.ROOT, "%.2fms", status.mspt().doubleValue()));
+        }
+        if (status.heapUsedMb() != null && status.heapMaxMb() != null) {
+            if (perf.length() > 0) {
+                perf.append(" §8| §7");
+            }
+            perf.append("heap §f").append(status.heapUsedMb()).append("/").append(status.heapMaxMb()).append(" MB");
+        }
+        if (status.maxPlayers() > 0 || status.onlinePlayers() > 0) {
+            if (perf.length() > 0) {
+                perf.append(" §8| §7");
+            }
+            perf.append("players §f").append(status.onlinePlayers()).append("/").append(status.maxPlayers());
+        }
+        if (perf.length() > 0) {
+            lines.add(AeroCommandStyle.label("runtime", perf.toString()));
+        }
+
+        StringBuilder state = new StringBuilder();
+        if (status.draining()) {
+            state.append("§cDRAINING");
+            if (status.drainRemainingSeconds() > 0) {
+                state.append(" (").append(status.drainRemainingSeconds()).append("s)");
+            }
+        } else {
+            state.append("§aACTIVE");
+        }
+        if (proxy && status.drainingBackendsCount() > 0) {
+            state.append(" §8| §7draining backends: §e").append(status.drainingBackendsCount());
+        }
+        if (Strings.isNotBlank(status.localState())) {
+            state.append(" §8| §7localState: §f").append(status.localState());
+        }
+        if (status.localJoinable() != null) {
+            state.append(" §8| §7localJoinable: §f").append(status.localJoinable());
+        }
+        lines.add(AeroCommandStyle.label("state", state.toString()));
+        return lines;
+    }
+
+    public static String sendUsage(boolean proxy) {
+        return AeroCommandStyle.warn(
+                "Usage: /" + AeroConstants.commandRoot(proxy)
+                        + " send <all|server:<name>|group:<name>> <target>");
+    }
+
+    public static String drainUsage(boolean proxy) {
+        if (proxy) {
+            return AeroCommandStyle.warn(
+                    "Usage: /" + AeroConstants.commandRoot(true)
+                            + " drain <server|group:<name>|self|cancel> [targetGroup] [countdownSec]");
+        }
+        return AeroCommandStyle.warn(
+                "Usage: /" + AeroConstants.commandRoot(false)
+                        + " drain [targetGroup|cancel] [countdownSec]");
+    }
+
+    public static String maintenanceUsage(boolean proxy) {
+        if (proxy) {
+            return AeroCommandStyle.warn(
+                    "Usage: /" + AeroConstants.commandRoot(true)
+                            + " maintenance <on|off> [group]");
+        }
+        return AeroCommandStyle.warn(
+                "Usage: /" + AeroConstants.commandRoot(false)
+                        + " maintenance <on|off>");
+    }
+
+    private static String formatAge(long ageMs) {
+        if (ageMs < 1_000L) {
+            return ageMs + "ms";
+        }
+        double seconds = ageMs / 1_000.0;
+        if (seconds < 60.0) {
+            return String.format(Locale.ROOT, "%.1fs", seconds);
+        }
+        long mins = (long) (seconds / 60.0);
+        long remSec = ((long) seconds) % 60L;
+        return mins + "m" + remSec + "s";
     }
 
     public static List<String> info(AeroConfig config) {

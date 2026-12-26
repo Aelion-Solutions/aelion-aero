@@ -91,6 +91,7 @@ public final class GroupInfoResponse {
         private boolean joinable;
         private Boolean draining;
         private String motd;
+        private String customState;
 
         public String getId() {
             return id;
@@ -162,6 +163,14 @@ public final class GroupInfoResponse {
 
         public void setMotd(String motd) {
             this.motd = motd;
+        }
+
+        public String getCustomState() {
+            return customState;
+        }
+
+        public void setCustomState(String customState) {
+            this.customState = customState;
         }
     }
 }

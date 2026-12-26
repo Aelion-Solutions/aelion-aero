@@ -72,6 +72,10 @@ final class BackendRegistryService {
         return !s.isEmpty() && drainingBackends.contains(s);
     }
 
+    int drainingBackendsCount() {
+        return drainingBackends.size();
+    }
+
     void setBackendDraining(String name, boolean draining) {
         String s = sanitizeName(name);
         if (s.isEmpty()) {
@@ -156,6 +160,47 @@ final class BackendRegistryService {
             }
         }
         return Optional.empty();
+    }
+
+    List<ConnectionTactics.Candidate> registeredCandidates() {
+        List<ConnectionTactics.Candidate> fromRegistry = buildRegisteredCandidates(Collections.emptyMap());
+        Set<String> seen = new HashSet<>();
+        List<ConnectionTactics.Candidate> out = new ArrayList<>();
+        for (ConnectionTactics.Candidate c : fromRegistry) {
+            String sanitized = sanitizeName(c.name());
+            if (sanitized.isEmpty()) {
+                continue;
+            }
+            seen.add(sanitized);
+            boolean draining = drainingBackends.contains(sanitized);
+            out.add(new ConnectionTactics.Candidate(
+                    c.name(),
+                    c.groupId(),
+                    c.playerDistribution(),
+                    c.currentPlayers(),
+                    c.maxPlayers(),
+                    !draining && c.joinable(),
+                    c.hasJoinable() || draining,
+                    c.role()));
+        }
+        // Include any statically registered proxy server not present in lastApplied.
+        for (RegisteredServer server : proxy.getAllServers()) {
+            String rawName = server.getServerInfo().getName();
+            String sanitized = sanitizeName(rawName);
+            if (!sanitized.isEmpty() && seen.add(sanitized)) {
+                boolean draining = drainingBackends.contains(sanitized);
+                out.add(new ConnectionTactics.Candidate(
+                        rawName,
+                        "",
+                        "balance",
+                        server.getPlayersConnected().size(),
+                        Integer.MAX_VALUE,
+                        !draining,
+                        draining,
+                        com.aelion.aero.common.control.ProxyBackendRole.BACKEND));
+            }
+        }
+        return out;
     }
 
     private List<ConnectionTactics.Candidate> buildRegisteredCandidates(Map<String, Integer> virtualAdded) {
@@ -283,6 +328,16 @@ final class BackendRegistryService {
             String targetGroup,
             String kickReason
     ) {
+        return evacuateServerForDrain(serverName, Collections.emptySet(), targetServer, targetGroup, kickReason);
+    }
+
+    int evacuateServerForDrain(
+            String serverName,
+            Set<String> extraExcludes,
+            String targetServer,
+            String targetGroup,
+            String kickReason
+    ) {
         String sanitized = sanitizeName(serverName);
         Optional<RegisteredServer> leavingOpt = proxy.getServer(sanitized);
         if (leavingOpt.isEmpty()) {
@@ -291,11 +346,13 @@ final class BackendRegistryService {
         Component disconnectMsg = Strings.isBlank(kickReason)
                 ? NO_LOBBY_DISCONNECT
                 : Component.text(kickReason, NamedTextColor.RED);
+        Set<String> excluded = new HashSet<>(normalizeExcludes(extraExcludes));
+        excluded.add(sanitized);
         Map<String, Integer> virtualAdded = new HashMap<>();
         return evacuatePlayers(
                 leavingOpt.get(),
                 sanitized,
-                Collections.singleton(sanitized),
+                excluded,
                 virtualAdded,
                 targetServer,
                 targetGroup,

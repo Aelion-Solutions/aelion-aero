@@ -9,6 +9,7 @@ import java.security.cert.X509Certificate;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -32,6 +33,7 @@ public final class PanelHttp implements Closeable {
     private final boolean insecureSsl;
     private final ExecutorService dispatcherExecutor;
     private final OkHttpClient client;
+    private final AtomicLong lastRttMillis = new AtomicLong(-1L);
 
     public PanelHttp(boolean insecureSsl) {
         this.insecureSsl = insecureSsl;
@@ -74,7 +76,14 @@ public final class PanelHttp implements Closeable {
     }
 
     public HttpPanelClient panelClient(AeroConfig config) {
-        return new HttpPanelClient(config, client);
+        return new HttpPanelClient(config, client, lastRttMillis);
+    }
+
+    /**
+     * Last observed Panel HTTP round-trip time in milliseconds, or {@code -1} if no call has completed.
+     */
+    public long lastRttMillis() {
+        return lastRttMillis.get();
     }
 
     /**

@@ -1,5 +1,7 @@
 package com.aelion.aero.api;
 
+import java.util.Objects;
+
 /**
  * Immutable snapshot of one fleet server from the panel Aero API.
  *
@@ -25,6 +27,7 @@ public final class FleetServerSnapshot {
     private final boolean joinable;
     private final String proxyName;
     private final String motd;
+    private final String customState;
 
     /**
      * Creates a server snapshot without MOTD (legacy callers).
@@ -56,15 +59,13 @@ public final class FleetServerSnapshot {
                 groupName,
                 joinable,
                 proxyName,
+                null,
                 null
         );
     }
 
     /**
-     * Creates a server snapshot.
-     *
-     * <p>Callers outside Aero normally obtain instances from {@link AeroFleetService};
-     * this constructor exists for the Aero implementation and tests.
+     * Creates a server snapshot without custom game state.
      *
      * @param id             panel server id (e.g. {@code cms_…})
      * @param name           display / panel name
@@ -94,6 +95,56 @@ public final class FleetServerSnapshot {
             String proxyName,
             String motd
     ) {
+        this(
+                id,
+                name,
+                status,
+                software,
+                liveStatus,
+                currentPlayers,
+                maxPlayers,
+                groupId,
+                groupName,
+                joinable,
+                proxyName,
+                motd,
+                null
+        );
+    }
+
+    /**
+     * Creates a server snapshot including optional plugin-reported custom game state.
+     *
+     * @param id             panel server id (e.g. {@code cms_…})
+     * @param name           display / panel name
+     * @param status         provisioned status from the panel (may be {@code null} for group members)
+     * @param software       Minecraft software label (may be {@code null} for group members)
+     * @param liveStatus     live reachability / runtime status from the panel
+     * @param currentPlayers players currently online (panel view)
+     * @param maxPlayers     max players (panel view; {@code 0} if unknown)
+     * @param groupId        owning group id, or {@code null} if ungrouped
+     * @param groupName      owning group display name, or {@code null}
+     * @param joinable       whether the panel considers this backend joinable
+     * @param proxyName      name registered on the proxy for Connect; Aero falls back to
+     *                       {@code name} when the panel omits {@code proxyName}
+     * @param motd           live server-list MOTD from the backend (may be {@code null})
+     * @param customState    plugin-reported game state (e.g. {@code LOBBY}, {@code INGAME}), or {@code null}
+     */
+    public FleetServerSnapshot(
+            String id,
+            String name,
+            String status,
+            String software,
+            String liveStatus,
+            int currentPlayers,
+            int maxPlayers,
+            String groupId,
+            String groupName,
+            boolean joinable,
+            String proxyName,
+            String motd,
+            String customState
+    ) {
         this.id = id;
         this.name = name;
         this.status = status;
@@ -106,6 +157,7 @@ public final class FleetServerSnapshot {
         this.joinable = joinable;
         this.proxyName = proxyName;
         this.motd = motd;
+        this.customState = customState;
     }
 
     /**
@@ -218,5 +270,49 @@ public final class FleetServerSnapshot {
      */
     public String motd() {
         return motd;
+    }
+
+    /**
+     * Plugin-reported game state (e.g. {@code LOBBY}, {@code STARTING}, {@code INGAME},
+     * {@code ENDING}, {@code MAINTENANCE}), or {@code null} if unset.
+     *
+     * @return custom state, or {@code null}
+     */
+    public String customState() {
+        return customState;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof FleetServerSnapshot)) {
+            return false;
+        }
+        FleetServerSnapshot that = (FleetServerSnapshot) o;
+        return currentPlayers == that.currentPlayers
+                && maxPlayers == that.maxPlayers
+                && joinable == that.joinable
+                && Objects.equals(id, that.id)
+                && Objects.equals(name, that.name)
+                && Objects.equals(status, that.status)
+                && Objects.equals(software, that.software)
+                && Objects.equals(liveStatus, that.liveStatus)
+                && Objects.equals(groupId, that.groupId)
+                && Objects.equals(groupName, that.groupName)
+                && Objects.equals(proxyName, that.proxyName)
+                && Objects.equals(motd, that.motd)
+                && Objects.equals(customState, that.customState);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(
+                id, name, status, software, liveStatus,
+                Integer.valueOf(currentPlayers), Integer.valueOf(maxPlayers),
+                groupId, groupName, Boolean.valueOf(joinable),
+                proxyName, motd, customState
+        );
     }
 }

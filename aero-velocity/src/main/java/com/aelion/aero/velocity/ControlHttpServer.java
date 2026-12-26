@@ -18,6 +18,7 @@ import com.aelion.aero.common.control.ControlShutdownResponse;
 import com.aelion.aero.common.control.ControlTransferRequest;
 import com.aelion.aero.common.control.ControlTransferResolver;
 import com.aelion.aero.common.fleet.FleetNotifyService;
+import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.json.AeroJson;
 import com.aelion.aero.common.util.Strings;
 import com.sun.net.httpserver.Headers;
@@ -36,9 +37,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -66,6 +69,7 @@ final class ControlHttpServer {
     private final AtomicBoolean shutdownRequested = new AtomicBoolean(false);
     private final Map<String, ScheduledTask> activeDrainTasks = new ConcurrentHashMap<>();
     private final AtomicInteger proxyDrainRemaining = new AtomicInteger(0);
+    private volatile String boundAddress = "";
     private HttpServer server;
     private ExecutorService executor;
 
@@ -227,7 +231,20 @@ final class ControlHttpServer {
         created.start();
         this.server = created;
         this.executor = pool;
+        this.boundAddress = control.bind() + ":" + created.getAddress().getPort();
         logger.info("Aero control API listening on {}:{}", control.bind(), control.port());
+    }
+
+    synchronized boolean isListening() {
+        return server != null;
+    }
+
+    String bindAddress() {
+        return boundAddress;
+    }
+
+    int proxyDrainRemainingSeconds() {
+        return registryService.isProxyDraining() ? proxyDrainRemaining.get() : 0;
     }
 
     synchronized void stop() {
@@ -239,6 +256,7 @@ final class ControlHttpServer {
             server.stop(0);
             server = null;
         }
+        this.boundAddress = "";
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
@@ -249,10 +267,16 @@ final class ControlHttpServer {
         Runtime rt = Runtime.getRuntime();
         long usedMb = Math.max(0L, (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L));
         long maxMb = Math.max(0L, rt.maxMemory() / (1024L * 1024L));
-        return ControlHealthResponse.ok()
+        ControlHealthResponse resp = ControlHealthResponse.ok()
                 .withDraining(registryService.isProxyDraining())
                 .withPlayers(proxy.getPlayerCount(), proxy.getConfiguration().getShowMaxPlayers())
                 .withHeap(usedMb, maxMb);
+        LocalServerState state = plugin.localState();
+        if (state != null) {
+            resp.withCustomState(state.customState());
+            resp.withLocalJoinable(state.localJoinable());
+        }
+        return resp;
     }
 
     private void handleDrain(HttpExchange exchange) throws IOException {
@@ -270,6 +294,23 @@ final class ControlHttpServer {
             return;
         }
 
+        ControlDrainResponse response = executeDrainRequest(req, Collections.emptySet());
+        if (response == null) {
+            String serverName = Strings.isBlank(req.getServer())
+                    ? ""
+                    : BackendRegistryService.sanitizeName(req.getServer());
+            sendError(exchange, 404, "backend not registered: " + serverName);
+            return;
+        }
+        sendJson(exchange, 200, response);
+    }
+
+    /**
+     * Execute a drain/cancel request for a single backend or the whole proxy.
+     *
+     * @return response, or {@code null} if a specific server was requested and is not registered
+     */
+    ControlDrainResponse executeDrainRequest(ControlDrainRequest req, Set<String> extraExcludes) {
         String serverName = Strings.isBlank(req.getServer()) ? null : BackendRegistryService.sanitizeName(req.getServer());
         String key = serverName == null ? "__proxy__" : serverName;
         ScheduledTask existingTask = activeDrainTasks.remove(key);
@@ -283,13 +324,11 @@ final class ControlHttpServer {
                 int remaining = proxy.getServer(serverName)
                         .map(s -> s.getPlayersConnected().size())
                         .orElse(0);
-                sendJson(exchange, 200, ControlDrainResponse.of(false, remaining, 0, serverName, "drain cancelled"));
-            } else {
-                registryService.setProxyDraining(false);
-                proxyDrainRemaining.set(0);
-                sendJson(exchange, 200, ControlDrainResponse.of(false, proxy.getPlayerCount(), 0, null, "drain cancelled"));
+                return ControlDrainResponse.of(false, remaining, 0, serverName, "drain cancelled");
             }
-            return;
+            registryService.setProxyDraining(false);
+            proxyDrainRemaining.set(0);
+            return ControlDrainResponse.of(false, proxy.getPlayerCount(), 0, null, "drain cancelled");
         }
 
         int countdown = req.countdownSecondsOrDefault(DEFAULT_DRAIN_COUNTDOWN);
@@ -297,21 +336,20 @@ final class ControlHttpServer {
         String kickMessage = Strings.isBlank(req.getKickMessage()) ? "Server is restarting." : req.getKickMessage().trim();
         boolean showTitle = req.shouldBroadcastTitle();
         boolean shutdownAfter = req.shouldShutdownAfterDrain();
+        Set<String> excludesCopy = extraExcludes == null ? Collections.emptySet() : new HashSet<>(extraExcludes);
 
         if (serverName != null) {
             Optional<RegisteredServer> targetOpt = proxy.getServer(serverName);
             if (targetOpt.isEmpty()) {
-                sendError(exchange, 404, "backend not registered: " + serverName);
-                return;
+                return null;
             }
             registryService.setBackendDraining(serverName, true);
             int initialCount = targetOpt.get().getPlayersConnected().size();
             if (countdown <= 0 || initialCount == 0) {
                 registryService.evacuateServerForDrain(
-                        serverName, req.getTargetServer(), req.getTargetGroup(), kickMessage);
+                        serverName, excludesCopy, req.getTargetServer(), req.getTargetGroup(), kickMessage);
                 int after = proxy.getServer(serverName).map(s -> s.getPlayersConnected().size()).orElse(0);
-                sendJson(exchange, 200, ControlDrainResponse.of(true, after, 0, serverName, "evacuated"));
-                return;
+                return ControlDrainResponse.of(true, after, 0, serverName, "evacuated");
             }
             broadcastToPlayers(targetOpt.get().getPlayersConnected(), countdown, template, showTitle);
             AtomicInteger left = new AtomicInteger(countdown);
@@ -331,7 +369,7 @@ final class ControlHttpServer {
                         self.cancel();
                     }
                     registryService.evacuateServerForDrain(
-                            serverName, req.getTargetServer(), req.getTargetGroup(), kickMessage);
+                            serverName, excludesCopy, req.getTargetServer(), req.getTargetGroup(), kickMessage);
                     return;
                 }
                 if (rem <= 5 || rem % 10 == 0) {
@@ -339,8 +377,7 @@ final class ControlHttpServer {
                 }
             }).delay(1L, TimeUnit.SECONDS).repeat(1L, TimeUnit.SECONDS).schedule();
             activeDrainTasks.put(key, task);
-            sendJson(exchange, 200, ControlDrainResponse.of(true, initialCount, countdown, serverName, "drain started"));
-            return;
+            return ControlDrainResponse.of(true, initialCount, countdown, serverName, "drain started");
         }
 
         // Proxy-wide drain
@@ -355,8 +392,7 @@ final class ControlHttpServer {
             if (shutdownAfter) {
                 scheduleGracefulShutdown();
             }
-            sendJson(exchange, 200, ControlDrainResponse.of(true, proxy.getPlayerCount(), 0, null, "evacuated"));
-            return;
+            return ControlDrainResponse.of(true, proxy.getPlayerCount(), 0, null, "evacuated");
         }
         broadcastToPlayers(proxy.getAllPlayers(), countdown, template, showTitle);
         ScheduledTask task = proxy.getScheduler().buildTask(plugin, () -> {
@@ -398,7 +434,7 @@ final class ControlHttpServer {
             }
         }).delay(1L, TimeUnit.SECONDS).repeat(1L, TimeUnit.SECONDS).schedule();
         activeDrainTasks.put(key, task);
-        sendJson(exchange, 200, ControlDrainResponse.of(true, initialCount, countdown, null, "drain started"));
+        return ControlDrainResponse.of(true, initialCount, countdown, null, "drain started");
     }
 
     private static void broadcastToPlayers(
