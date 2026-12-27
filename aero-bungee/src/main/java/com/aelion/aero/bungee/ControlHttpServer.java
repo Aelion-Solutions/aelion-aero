@@ -715,11 +715,13 @@ final class ControlHttpServer {
         }
         logger.info("Control API requested graceful shutdown");
         new Thread(() -> {
-            TextComponent reason = new TextComponent("Server is shutting down.");
+            String custom = BungeeShutdownMessages.formatProxyShutdownLegacy(plugin.aeroConfig());
+            String stopMsg = (custom != null && !custom.isEmpty()) ? custom : "Server is shutting down.";
+            var reason = TextComponent.fromLegacy(stopMsg);
             for (ProxiedPlayer player : proxy.getPlayers()) {
                 player.disconnect(reason);
             }
-            proxy.stop("Aero control shutdown");
+            proxy.stop((custom != null && !custom.isEmpty()) ? custom : "Aero control shutdown");
         }, "aero-control-shutdown").start();
     }
 

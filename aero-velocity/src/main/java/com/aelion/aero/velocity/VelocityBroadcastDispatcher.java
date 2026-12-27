@@ -79,4 +79,15 @@ final class VelocityBroadcastDispatcher {
         }
         return SAFE_MINI_MESSAGE.deserialize(BroadcastText.toSafeMiniMessage(raw));
     }
+
+    /**
+     * Deserializes a MiniMessage string already sanitized and placeholder-escaped by
+     * {@code ShutdownMessageFormatter#formatMiniMessage} using the visual-only resolver.
+     */
+    static Component deserializeSafeMiniMessage(String safeMiniMessage) {
+        if (safeMiniMessage == null || safeMiniMessage.isEmpty()) {
+            return Component.empty();
+        }
+        return SAFE_MINI_MESSAGE.deserialize(safeMiniMessage);
+    }
 }

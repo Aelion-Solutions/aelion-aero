@@ -205,4 +205,43 @@ public interface AeroFleetService {
     default String getLocalState() {
         return null;
     }
+
+    /**
+     * Atomically update this backend server's game state, joinability, and optional game group /
+     * map metadata, triggering a coalesced early status report to the panel.
+     *
+     * <p>String values are sanitized and bounded:
+     * <ul>
+     *   <li>{@code gameState}: trimmed, uppercased, whitespace collapsed to {@code '_'}, max 32
+     *       characters; {@code null} or blank clears the state.</li>
+     *   <li>{@code gameGroup}: trimmed, control characters stripped, max 64 characters;
+     *       {@code null} or blank clears it.</li>
+     *   <li>{@code mapName}: trimmed, control characters stripped, max 64 characters;
+     *       {@code null} or blank clears it.</li>
+     * </ul>
+     *
+     * <p>Active graceful drain still forces the effective joinable status to {@code false}.
+     * On proxy implementations (Velocity / BungeeCord) where backends own minigame state, this
+     * method enforces {@code api.whitelist} and performs a safe no-op.
+     *
+     * @param gameState game state label (e.g. {@code "LOBBY"}, {@code "STARTING"},
+     *                  {@code "INGAME"}), or {@code null} / blank to clear
+     * @param joinable  whether this server should accept new player joins
+     * @param gameGroup optional logical game group / mode label, or {@code null} / blank to clear
+     * @param mapName   optional active arena / map name, or {@code null} / blank to clear
+     */
+    default void updateGameState(String gameState, boolean joinable, String gameGroup, String mapName) {
+    }
+
+    /**
+     * Convenience overload of {@link #updateGameState(String, boolean, String, String)} without a
+     * custom game group override.
+     *
+     * @param gameState game state label, or {@code null} / blank to clear
+     * @param joinable  whether this server should accept new player joins
+     * @param mapName   optional active arena / map name, or {@code null} / blank to clear
+     */
+    default void updateGameState(String gameState, boolean joinable, String mapName) {
+        updateGameState(gameState, joinable, null, mapName);
+    }
 }

@@ -17,6 +17,8 @@ public final class SelfStatusRequest {
     private Boolean joinable;
     private Boolean localJoinable;
     private String customState;
+    private String gameGroup;
+    private String mapName;
     private Long heapUsedMb;
     private Long heapMaxMb;
 
@@ -99,6 +101,22 @@ public final class SelfStatusRequest {
 
     public void setCustomState(String customState) {
         this.customState = customState;
+    }
+
+    public String getGameGroup() {
+        return gameGroup;
+    }
+
+    public void setGameGroup(String gameGroup) {
+        this.gameGroup = gameGroup;
+    }
+
+    public String getMapName() {
+        return mapName;
+    }
+
+    public void setMapName(String mapName) {
+        this.mapName = mapName;
     }
 
     public Long getHeapUsedMb() {

@@ -1,11 +1,14 @@
 package com.aelion.aero.bungee;
 
 import com.aelion.aero.common.Permissions;
+import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendKickFallbackPolicy;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
+import com.aelion.aero.common.control.ShutdownMessagePolicy;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.TextComponent;
@@ -31,12 +34,11 @@ final class BackendPlayerRouter implements Listener {
     private static final String DRAIN_DENY = "This proxy is restarting. Please reconnect shortly.";
     private static final String BACKEND_MAINTENANCE_DENY =
             "§eThat server is currently draining or in maintenance.";
-    private static final String FALLBACK_NOTICE =
-            "§eYour server went offline. Sent you to a fallback lobby.";
 
     private final BackendRegistryService registryService;
     private final PlayerSessionTracker sessionTracker;
     private final JoinQueueService joinQueueService;
+    private final Supplier<AeroConfig> configSupplier;
     private final Logger logger;
 
     BackendPlayerRouter(
@@ -45,9 +47,20 @@ final class BackendPlayerRouter implements Listener {
             JoinQueueService joinQueueService,
             Logger logger
     ) {
+        this(registryService, sessionTracker, joinQueueService, AeroConfig::empty, logger);
+    }
+
+    BackendPlayerRouter(
+            BackendRegistryService registryService,
+            PlayerSessionTracker sessionTracker,
+            JoinQueueService joinQueueService,
+            Supplier<AeroConfig> configSupplier,
+            Logger logger
+    ) {
         this.registryService = registryService;
         this.sessionTracker = sessionTracker;
         this.joinQueueService = joinQueueService;
+        this.configSupplier = configSupplier == null ? AeroConfig::empty : configSupplier;
         this.logger = logger;
     }
 
@@ -58,7 +71,8 @@ final class BackendPlayerRouter implements Listener {
         }
         if (registryService.isProxyDraining()) {
             event.setCancelled(true);
-            event.setCancelReason(TextComponent.fromLegacy(DRAIN_DENY));
+            String custom = BungeeShutdownMessages.formatProxyShutdownLegacy(currentConfig());
+            event.setCancelReason(TextComponent.fromLegacy(custom != null ? custom : DRAIN_DENY));
         }
     }
 
@@ -139,26 +153,48 @@ final class BackendPlayerRouter implements Listener {
             return;
         }
         ServerInfo kickedFrom = event.getKickedFrom();
-        String kickedFromName = kickedFrom == null ? null : kickedFrom.getName();
+        String kickedFromName = kickedFrom == null ? "" : kickedFrom.getName();
         BaseComponent[] reasonComponents = event.getKickReasonComponent();
         String plainReason = reasonComponents == null ? "" : BaseComponent.toPlainText(reasonComponents);
-        boolean backendDraining = kickedFromName != null && registryService.isBackendDraining(kickedFromName);
+        boolean backendDraining = !kickedFromName.isEmpty() && registryService.isBackendDraining(kickedFromName);
         if (!BackendKickFallbackPolicy.shouldFallback(plainReason, backendDraining)) {
             return;
         }
-        Optional<ServerInfo> fallback = registryService.resolveInitialServer(kickedFromName);
-        if (fallback.isEmpty()) {
-            return;
+        AeroConfig cfg = currentConfig();
+        AeroConfig.ShutdownMessagesConfig msgCfg = cfg.shutdownMessages();
+
+        Optional<ServerInfo> fallback = registryService.resolveInitialServer(
+                kickedFromName.isEmpty() ? null : kickedFromName);
+        if (fallback.isPresent()) {
+            String fallbackName = fallback.get().getName();
+            if (kickedFromName.isEmpty()
+                    || !BackendRegistryService.sanitizeName(fallbackName)
+                            .equals(BackendRegistryService.sanitizeName(kickedFromName))) {
+                logger.info("Redirecting " + event.getPlayer().getName() + " from "
+                        + kickedFromName + " → " + fallbackName + " after backend disconnect");
+                event.setCancelled(true);
+                event.setCancelServer(fallback.get());
+                String rescued = BungeeShutdownMessages.formatBackendRescuedChatLegacy(
+                        cfg, kickedFromName, fallbackName, plainReason);
+                if (rescued != null && !rescued.isEmpty()) {
+                    event.getPlayer().sendMessage(TextComponent.fromLegacy(rescued));
+                }
+                return;
+            }
         }
-        if (kickedFromName != null
-                && BackendRegistryService.sanitizeName(fallback.get().getName())
-                        .equals(BackendRegistryService.sanitizeName(kickedFromName))) {
-            return;
+
+        // No healthy fallback lobby available: replace vanilla shutdown reason with configured
+        // backend-no-lobby screen, strictly preserving custom server kicks/reasons.
+        if (ShutdownMessagePolicy.shouldReplaceReason(plainReason, msgCfg)) {
+            String noLobby = BungeeShutdownMessages.formatBackendNoLobbyLegacy(cfg, kickedFromName, plainReason);
+            if (noLobby != null && !noLobby.isEmpty()) {
+                event.setReason(TextComponent.fromLegacy(noLobby));
+            }
         }
-        logger.info("Redirecting " + event.getPlayer().getName() + " from "
-                + kickedFromName + " → " + fallback.get().getName() + " after backend disconnect");
-        event.setCancelled(true);
-        event.setCancelServer(fallback.get());
-        event.getPlayer().sendMessage(TextComponent.fromLegacy(FALLBACK_NOTICE));
+    }
+
+    private AeroConfig currentConfig() {
+        AeroConfig cfg = configSupplier.get();
+        return cfg == null ? AeroConfig.empty() : cfg;
     }
 }

@@ -163,7 +163,10 @@ public final class AeroIdentity {
                 base == null ? AeroConfig.ApiWhitelistConfig.disabled() : base.apiWhitelist();
         AeroConfig.JoinQueueConfig baseJoinQueue =
                 base == null ? AeroConfig.JoinQueueConfig.defaults() : base.joinQueue();
-        return new AeroConfig(url, id, tok, panelInsecureSsl, mergedControl, baseWhitelist, baseJoinQueue);
+        AeroConfig.ShutdownMessagesConfig baseShutdownMessages =
+                base == null ? AeroConfig.ShutdownMessagesConfig.defaults() : base.shutdownMessages();
+        return new AeroConfig(
+                url, id, tok, panelInsecureSsl, mergedControl, baseWhitelist, baseJoinQueue, baseShutdownMessages);
     }
 
     public String panelUrl() {

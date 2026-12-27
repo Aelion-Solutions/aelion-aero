@@ -128,7 +128,7 @@ public final class AeroVelocityPlugin {
         }).delay(500L, TimeUnit.MILLISECONDS).repeat(500L, TimeUnit.MILLISECONDS).schedule();
         proxy.getEventManager().register(
                 this,
-                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, logger));
+                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, this::aeroConfig, logger));
         AeroVelocityCommand.register(this);
         logger.info("{} enabled on {}", AeroConstants.NAME, proxy.getVersion().getName());
     }
@@ -136,6 +136,7 @@ public final class AeroVelocityPlugin {
     @Subscribe
     public void onProxyShutdown(ProxyShutdownEvent event) {
         closed = true;
+        VelocityShutdownMessages.disconnectAllForShutdown(proxy, aeroConfig);
         if (joinQueueTickTask != null) {
             joinQueueTickTask.cancel();
             joinQueueTickTask = null;

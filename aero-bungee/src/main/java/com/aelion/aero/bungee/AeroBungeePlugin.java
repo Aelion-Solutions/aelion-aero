@@ -97,7 +97,7 @@ public final class AeroBungeePlugin extends Plugin {
         }, 500L, 500L, TimeUnit.MILLISECONDS);
         getProxy().getPluginManager().registerListener(
                 this,
-                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, getLogger()));
+                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, this::aeroConfig, getLogger()));
         getProxy().getPluginManager().registerCommand(this, new AeroBungeeCommand(this));
         getLogger().info(AeroConstants.NAME + " " + AeroVersion.VERSION + " enabled on BungeeCord/Waterfall");
     }
@@ -105,6 +105,7 @@ public final class AeroBungeePlugin extends Plugin {
     @Override
     public void onDisable() {
         closed = true;
+        BungeeShutdownMessages.disconnectAllForShutdown(getProxy(), aeroConfig);
         if (joinQueueTickTask != null) {
             joinQueueTickTask.cancel();
             joinQueueTickTask = null;

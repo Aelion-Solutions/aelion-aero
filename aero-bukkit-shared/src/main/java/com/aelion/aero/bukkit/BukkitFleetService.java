@@ -71,7 +71,7 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
             LocalServerState localState
     ) {
         this.plugin = plugin;
-        this.logger = plugin.getLogger();
+        this.logger = plugin == null ? Logger.getLogger(BukkitFleetService.class.getName()) : plugin.getLogger();
         this.configRef = configRef;
         this.aeroIo = aeroIo;
         this.localState = localState == null ? new LocalServerState() : localState;
@@ -320,6 +320,18 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
     public String getLocalState() {
         whitelistGuard.checkAccess("getLocalState", true);
         return localState.customState();
+    }
+
+    @Override
+    public void updateGameState(String gameState, boolean joinable, String gameGroup, String mapName) {
+        whitelistGuard.checkAccess("updateGameState", false);
+        localState.updateGameState(gameState, joinable, gameGroup, mapName);
+    }
+
+    @Override
+    public void updateGameState(String gameState, boolean joinable, String mapName) {
+        whitelistGuard.checkAccess("updateGameState", false);
+        localState.updateGameState(gameState, joinable, null, mapName);
     }
 
     private boolean connectPlayerInternal(final UUID playerId, final String proxyServerName) {

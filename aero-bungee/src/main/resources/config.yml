@@ -7,3 +7,12 @@ join-queue:
   max-wait-seconds: 45
   max-queue-size: 200
   actionbar-interval-ms: 1500
+shutdown-messages:
+  enabled: true
+  preserve-custom-reasons: true
+  network-name: "Aelion Cloud"
+  # Set any message below to "" (or false) to disable Aero's message for that scenario.
+  proxy-shutdown: "<bold><#A98FFF>Network Restarting</#A98FFF></bold>\n\n<gray>This proxy is restarting for maintenance or an update.</gray>\n<dark_gray>Please reconnect in a few seconds.</dark_gray>"
+  backend-rescued-chat: "<#A98FFF>▸</#A98FFF> <gray><server> is restarting — moved you to <white><target></white>.</gray>"
+  backend-no-lobby: "<bold><#F59E0B>Server Restarting</#F59E0B></bold>\n\n<gray><server> is shutting down and no fallback lobby is currently available.</gray>\n<dark_gray>Please reconnect shortly.</dark_gray>"
+  maintenance-drain: "<bold><#F59E0B>Scheduled Maintenance</#F59E0B></bold>\n\n<gray>This server is currently draining for maintenance.</gray>\n<dark_gray>Check back in a moment.</dark_gray>"

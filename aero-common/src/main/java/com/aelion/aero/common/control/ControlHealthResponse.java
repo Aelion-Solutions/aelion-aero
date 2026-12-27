@@ -14,6 +14,8 @@ public final class ControlHealthResponse {
     private Boolean draining;
     private String customState;
     private Boolean localJoinable;
+    private String gameGroup;
+    private String mapName;
     private String plugin = AeroConstants.NAME;
     private String version = AeroVersion.VERSION;
     private double[] tps;
@@ -55,6 +57,16 @@ public final class ControlHealthResponse {
 
     public ControlHealthResponse withLocalJoinable(Boolean localJoinable) {
         this.localJoinable = localJoinable;
+        return this;
+    }
+
+    public ControlHealthResponse withGameGroup(String gameGroup) {
+        this.gameGroup = gameGroup;
+        return this;
+    }
+
+    public ControlHealthResponse withMapName(String mapName) {
+        this.mapName = mapName;
         return this;
     }
 
@@ -117,6 +129,22 @@ public final class ControlHealthResponse {
 
     public void setLocalJoinable(Boolean localJoinable) {
         this.localJoinable = localJoinable;
+    }
+
+    public String getGameGroup() {
+        return gameGroup;
+    }
+
+    public void setGameGroup(String gameGroup) {
+        this.gameGroup = gameGroup;
+    }
+
+    public String getMapName() {
+        return mapName;
+    }
+
+    public void setMapName(String mapName) {
+        this.mapName = mapName;
     }
 
     public String getPlugin() {

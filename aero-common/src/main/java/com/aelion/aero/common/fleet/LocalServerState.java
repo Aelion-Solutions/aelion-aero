@@ -13,10 +13,13 @@ import java.util.Objects;
 public final class LocalServerState {
 
     public static final int MAX_STATE_LENGTH = 32;
+    public static final int MAX_METADATA_LENGTH = 64;
 
     private final Object lock = new Object();
     private volatile Boolean localJoinable;
     private volatile String customState;
+    private volatile String gameGroup;
+    private volatile String mapName;
     private volatile Runnable onChangeListener;
 
     public LocalServerState() {
@@ -37,6 +40,42 @@ public final class LocalServerState {
 
     public String customState() {
         return customState;
+    }
+
+    public String gameGroup() {
+        return gameGroup;
+    }
+
+    public String mapName() {
+        return mapName;
+    }
+
+    /**
+     * Atomically update game state, joinability, optional game group, and optional map name.
+     * Fires {@code onChangeListener} at most once if any normalized field changed.
+     *
+     * @return {@code true} if any field changed
+     */
+    public boolean updateGameState(String rawGameState, boolean joinable, String rawGameGroup, String rawMapName) {
+        String normState = normalizeState(rawGameState);
+        Boolean nextJoinable = Boolean.valueOf(joinable);
+        String normGroup = normalizeMetadata(rawGameGroup, MAX_METADATA_LENGTH);
+        String normMap = normalizeMetadata(rawMapName, MAX_METADATA_LENGTH);
+        boolean changed;
+        synchronized (lock) {
+            changed = !Objects.equals(customState, normState)
+                    || !Objects.equals(localJoinable, nextJoinable)
+                    || !Objects.equals(gameGroup, normGroup)
+                    || !Objects.equals(mapName, normMap);
+            customState = normState;
+            localJoinable = nextJoinable;
+            gameGroup = normGroup;
+            mapName = normMap;
+        }
+        if (changed) {
+            fireChanged();
+        }
+        return changed;
     }
 
     /**
@@ -156,6 +195,51 @@ public final class LocalServerState {
             sb.setLength(sb.length() - 1);
         }
         return sb.length() == 0 ? null : sb.toString();
+    }
+
+    /**
+     * Sanitize optional game metadata ({@code gameGroup}, {@code mapName}): strips C0/DEL control
+     * characters and legacy {@code §} formatting prefixes, collapses whitespace runs to a single
+     * space, trims, and bounds to {@code maxLength} characters.
+     *
+     * @return sanitized value, or {@code null} if blank/empty
+     */
+    public static String normalizeMetadata(String raw, int maxLength) {
+        if (raw == null || maxLength <= 0) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), maxLength));
+        boolean pendingSpace = false;
+        int len = raw.length();
+        for (int i = 0; i < len && sb.length() < maxLength; i++) {
+            char c = raw.charAt(i);
+            if (c == '§' && i + 1 < len) {
+                i++;
+                continue;
+            }
+            if (c < 0x20 || c == 0x7F) {
+                if (c == '\t' || c == '\n' || c == '\r') {
+                    pendingSpace = sb.length() > 0;
+                }
+                continue;
+            }
+            if (Character.isWhitespace(c)) {
+                if (sb.length() > 0) {
+                    pendingSpace = true;
+                }
+                continue;
+            }
+            if (pendingSpace) {
+                if (sb.length() + 1 >= maxLength) {
+                    break;
+                }
+                sb.append(' ');
+                pendingSpace = false;
+            }
+            sb.append(c);
+        }
+        String result = sb.toString().trim();
+        return result.isEmpty() ? null : result;
     }
 
     private void fireChanged() {
