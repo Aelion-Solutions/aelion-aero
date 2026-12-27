@@ -141,6 +141,67 @@ class VelocitySecurityHardeningTest {
         assertThrows(SecurityException.class, listenerCall::run);
     }
 
+    @Test
+    void renderMessageSupportsFriendlyGroupsAndEscapesInjectedTags() {
+        net.kyori.adventure.text.Component rendered = BackendPlayerRouter.renderMessage(
+                "<yellow><network>: <group> (<server>) -> <target_group> (<target>) [<reason>]</yellow>",
+                "solo-my5uoub5-drain",
+                "lobby-my4mzlr3-1",
+                "<red>fake-tag</red>",
+                "ExampleNet");
+        String plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
+                .serialize(rendered);
+        assertEquals(
+                "ExampleNet: solo (solo-my5uoub5-drain) -> lobby (lobby-my4mzlr3-1) [<red>fake-tag</red>]",
+                plain);
+    }
+
+    @Test
+    void onKickedFromServerSkipsWhenAnotherPluginAlreadyHandledResultOrDisabled() {
+        ProxyServer proxy = stubProxy();
+        BackendRegistryService registry = new BackendRegistryService(proxy, org.slf4j.LoggerFactory.getLogger("test"));
+        Player player = stubPlayer(UUID.randomUUID(), "Alex", false);
+        RegisteredServer from = stubServer("bedwars-4x2-my1ehzog-1");
+        RegisteredServer other = stubServer("lobby-my4mzlr3-1");
+
+        // Already redirected by another proxy router -> must NOT overwrite.
+        BackendPlayerRouter router = new BackendPlayerRouter(
+                registry, null, null, () -> com.aelion.aero.common.config.AeroConfig.empty(),
+                org.slf4j.LoggerFactory.getLogger("test"));
+        com.velocitypowered.api.event.player.KickedFromServerEvent alreadyRedirected =
+                new com.velocitypowered.api.event.player.KickedFromServerEvent(
+                        player,
+                        from,
+                        net.kyori.adventure.text.Component.text("Server closed"),
+                        false,
+                        com.velocitypowered.api.event.player.KickedFromServerEvent.RedirectPlayer.create(
+                                other, net.kyori.adventure.text.Component.text("Custom router notice")));
+        router.onKickedFromServer(alreadyRedirected);
+        assertTrue(alreadyRedirected.getResult()
+                instanceof com.velocitypowered.api.event.player.KickedFromServerEvent.RedirectPlayer);
+        assertEquals(
+                "Custom router notice",
+                net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(
+                        ((com.velocitypowered.api.event.player.KickedFromServerEvent.RedirectPlayer)
+                                alreadyRedirected.getResult()).getMessageComponent()));
+
+        // Custom non-vanilla backend disconnect reason -> must preserve verbatim.
+        net.kyori.adventure.text.Component customBan = net.kyori.adventure.text.Component.text("Custom game notice");
+        com.velocitypowered.api.event.player.KickedFromServerEvent customKick =
+                new com.velocitypowered.api.event.player.KickedFromServerEvent(
+                        player,
+                        from,
+                        customBan,
+                        false,
+                        com.velocitypowered.api.event.player.KickedFromServerEvent.DisconnectPlayer.create(customBan));
+        router.onKickedFromServer(customKick);
+        assertEquals(
+                "Custom game notice",
+                net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(
+                        ((com.velocitypowered.api.event.player.KickedFromServerEvent.DisconnectPlayer)
+                                customKick.getResult()).getReasonComponent()));
+    }
+
     public static final class UntrustedFleetCaller implements Runnable {
         private final AeroFleetService fleet;
         private final boolean kick;

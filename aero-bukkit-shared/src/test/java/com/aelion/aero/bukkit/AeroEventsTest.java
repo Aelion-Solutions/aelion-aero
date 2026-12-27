@@ -119,4 +119,29 @@ class AeroEventsTest {
             }
         }
     }
+
+    @Test
+    void fleetServiceExposesFourArgUpdateGameStateDefaultDelegate() throws Exception {
+        java.lang.reflect.Method m = com.aelion.aero.api.AeroFleetService.class.getMethod(
+                "updateGameState", String.class, boolean.class, String.class, String.class);
+        assertEquals(void.class, m.getReturnType());
+
+        final java.util.concurrent.atomic.AtomicReference<String> state = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<Boolean> joinable = new java.util.concurrent.atomic.AtomicReference<>();
+        com.aelion.aero.api.AeroFleetService stub = new com.aelion.aero.api.AeroFleetService() {
+            @Override public boolean isConfigured() { return true; }
+            @Override public void refresh() {}
+            @Override public java.util.List<FleetServerSnapshot> listServers() { return Collections.emptyList(); }
+            @Override public java.util.List<FleetGroupSnapshot> listGroups() { return Collections.emptyList(); }
+            @Override public boolean connectPlayer(java.util.UUID id, String s) { return false; }
+            @Override public boolean kickPlayer(java.util.UUID id, String msg) { return false; }
+            @Override public boolean transferToServer(java.util.UUID id, String s) { return false; }
+            @Override public boolean transferToGroup(java.util.UUID id, String g) { return false; }
+            @Override public void setLocalState(String s) { state.set(s); }
+            @Override public void setLocalJoinable(boolean j) { joinable.set(j); }
+        };
+        stub.updateGameState("INGAME", false, "bedwars-4x2", "Arena");
+        assertEquals("INGAME", state.get());
+        assertEquals(Boolean.FALSE, joinable.get());
+    }
 }

@@ -205,4 +205,22 @@ public interface AeroFleetService {
     default String getLocalState() {
         return null;
     }
+
+    /**
+     * Atomically update local game state and joinability metadata (e.g. {@code "LOBBY"},
+     * {@code "STARTING"}, {@code "INGAME"}, {@code "ENDING"}, {@code "RESTARTING"},
+     * {@code "DRAINING"}). Triggers a coalesced early status report to the panel.
+     *
+     * <p>{@code gameGroup} and {@code mapName} are optional metadata reserved for fleet views and
+     * future panel reporting; blank or {@code null} values are ignored.
+     *
+     * @param gameState game state label, or {@code null} / blank to clear
+     * @param joinable  whether this server currently accepts new players
+     * @param gameGroup optional friendly game/mode group label
+     * @param mapName   optional active map/arena name
+     */
+    default void updateGameState(String gameState, boolean joinable, String gameGroup, String mapName) {
+        setLocalState(gameState);
+        setLocalJoinable(joinable);
+    }
 }

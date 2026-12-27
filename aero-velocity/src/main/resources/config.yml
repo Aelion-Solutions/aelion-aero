@@ -7,3 +7,14 @@ join-queue:
   max-wait-seconds: 45
   max-queue-size: 200
   actionbar-interval-ms: 1500
+messages:
+  network-name: "Aelion"
+  proxy-shutdown: "<yellow><network> is restarting. Please reconnect shortly.</yellow>"
+  proxy-drain: "<yellow>This proxy is restarting. Please reconnect shortly.</yellow>"
+  backend-drain: "<yellow>That server is currently draining or in maintenance.</yellow>"
+  fallback-rescue:
+    enabled: true
+    message: "<yellow>Your server (<group>) went offline. Moved you to <target_group>.</yellow>"
+  no-fallback:
+    enabled: true
+    message: "<red>Your server (<group>) went offline and no fallback lobby is available. Please reconnect shortly.</red>"

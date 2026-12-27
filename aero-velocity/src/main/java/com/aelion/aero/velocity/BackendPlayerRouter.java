@@ -1,6 +1,7 @@
 package com.aelion.aero.velocity;
 
 import com.aelion.aero.common.Permissions;
+import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendKickFallbackPolicy;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
@@ -16,8 +17,11 @@ import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.slf4j.Logger;
 
@@ -30,22 +34,14 @@ final class BackendPlayerRouter {
 
     /** Equivalent to Velocity PostOrder.EARLY; runs before default priority (0) routers. */
     private static final short EARLY_PRIORITY = 16383;
-    private static final Component DRAIN_DENY = Component.text(
-            "This proxy is restarting. Please reconnect shortly.",
-            NamedTextColor.YELLOW
-    );
-    private static final Component BACKEND_MAINTENANCE_DENY = Component.text(
-            "That server is currently draining or in maintenance.",
-            NamedTextColor.YELLOW
-    );
-    private static final Component FALLBACK_NOTICE = Component.text(
-            "Your server went offline. Sent you to a fallback lobby.",
-            NamedTextColor.YELLOW
-    );
+    /** Equivalent to Velocity PostOrder.LATE; runs after custom proxy routers (e.g. LobbyRouter). */
+    private static final short LATE_PRIORITY = -16383;
+    private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
 
     private final BackendRegistryService registryService;
     private final PlayerSessionTracker sessionTracker;
     private final JoinQueueService joinQueueService;
+    private final Supplier<AeroConfig> configSupplier;
     private final Logger logger;
 
     BackendPlayerRouter(
@@ -54,16 +50,56 @@ final class BackendPlayerRouter {
             JoinQueueService joinQueueService,
             Logger logger
     ) {
+        this(registryService, sessionTracker, joinQueueService, AeroConfig::empty, logger);
+    }
+
+    BackendPlayerRouter(
+            BackendRegistryService registryService,
+            PlayerSessionTracker sessionTracker,
+            JoinQueueService joinQueueService,
+            Supplier<AeroConfig> configSupplier,
+            Logger logger
+    ) {
         this.registryService = registryService;
         this.sessionTracker = sessionTracker;
         this.joinQueueService = joinQueueService;
+        this.configSupplier = configSupplier == null ? AeroConfig::empty : configSupplier;
         this.logger = logger;
+    }
+
+    private AeroConfig.MessagesConfig messages() {
+        AeroConfig cfg = configSupplier.get();
+        return cfg == null ? AeroConfig.MessagesConfig.defaults() : cfg.messages();
+    }
+
+    static Component renderMessage(
+            String template,
+            String serverName,
+            String targetName,
+            String reason,
+            String networkName
+    ) {
+        String safeServer = serverName == null ? "" : serverName;
+        String safeTarget = targetName == null ? "" : targetName;
+        String safeReason = reason == null ? "" : reason;
+        String safeNetwork = networkName == null ? AeroConfig.MessagesConfig.DEFAULT_NETWORK_NAME : networkName;
+        TagResolver resolvers = TagResolver.resolver(
+                Placeholder.unparsed("server", safeServer),
+                Placeholder.unparsed("target", safeTarget),
+                Placeholder.unparsed("group", AeroConfig.MessagesConfig.friendlyGroupName(safeServer)),
+                Placeholder.unparsed("target_group", AeroConfig.MessagesConfig.friendlyGroupName(safeTarget)),
+                Placeholder.unparsed("reason", safeReason),
+                Placeholder.unparsed("network", safeNetwork)
+        );
+        return MINI_MESSAGE.deserialize(template, resolvers);
     }
 
     @Subscribe(priority = EARLY_PRIORITY)
     public void onLogin(LoginEvent event) {
         if (registryService.isProxyDraining()) {
-            event.setResult(ResultedEvent.ComponentResult.denied(DRAIN_DENY));
+            AeroConfig.MessagesConfig msg = messages();
+            event.setResult(ResultedEvent.ComponentResult.denied(
+                    renderMessage(msg.proxyDrain(), "", "", "", msg.networkName())));
         }
     }
 
@@ -138,15 +174,30 @@ final class BackendPlayerRouter {
                 return;
             }
         } else {
-            event.getPlayer().sendMessage(BACKEND_MAINTENANCE_DENY);
+            AeroConfig.MessagesConfig msg = messages();
+            event.getPlayer().sendMessage(
+                    renderMessage(msg.backendDrain(), targetName, "", "", msg.networkName()));
         }
         event.setResult(ServerPreConnectEvent.ServerResult.denied());
     }
 
-    @Subscribe
+    @Subscribe(priority = LATE_PRIORITY)
     public void onKickedFromServer(KickedFromServerEvent event) {
         if (registryService.isProxyDraining()) {
             return;
+        }
+        // Respect custom proxy routers (e.g. RedirectPlayer / Notify / customized DisconnectPlayer).
+        KickedFromServerEvent.ServerKickResult currentResult = event.getResult();
+        if (currentResult instanceof KickedFromServerEvent.RedirectPlayer
+                || currentResult instanceof KickedFromServerEvent.Notify) {
+            return;
+        }
+        if (currentResult instanceof KickedFromServerEvent.DisconnectPlayer) {
+            Component resultReason = ((KickedFromServerEvent.DisconnectPlayer) currentResult).getReasonComponent();
+            Component serverReason = event.getServerKickReason().orElse(Component.empty());
+            if (!resultReason.equals(serverReason) && !resultReason.equals(Component.empty())) {
+                return;
+            }
         }
         String kickedFromName = event.getServer().getServerInfo().getName();
         String plainReason = event.getServerKickReason()
@@ -156,17 +207,29 @@ final class BackendPlayerRouter {
         if (!BackendKickFallbackPolicy.shouldFallback(plainReason, backendDraining)) {
             return;
         }
+        AeroConfig.MessagesConfig msg = messages();
         Optional<RegisteredServer> fallback = registryService.resolveInitialServer(kickedFromName);
-        if (fallback.isEmpty()) {
+        if (fallback.isPresent()) {
+            if (!msg.fallbackRescueEnabled()) {
+                return;
+            }
+            String fallbackName = fallback.get().getServerInfo().getName();
+            if (BackendRegistryService.sanitizeName(fallbackName)
+                    .equals(BackendRegistryService.sanitizeName(kickedFromName))) {
+                return;
+            }
+            logger.info("Redirecting {} from {} → {} after backend disconnect",
+                    event.getPlayer().getUsername(), kickedFromName, fallbackName);
+            Component notice = renderMessage(
+                    msg.fallbackRescueMessage(), kickedFromName, fallbackName, plainReason, msg.networkName());
+            event.setResult(KickedFromServerEvent.RedirectPlayer.create(fallback.get(), notice));
             return;
         }
-        String fallbackName = fallback.get().getServerInfo().getName();
-        if (BackendRegistryService.sanitizeName(fallbackName)
-                .equals(BackendRegistryService.sanitizeName(kickedFromName))) {
+        if (!msg.noFallbackEnabled()) {
             return;
         }
-        logger.info("Redirecting {} from {} → {} after backend disconnect",
-                event.getPlayer().getUsername(), kickedFromName, fallbackName);
-        event.setResult(KickedFromServerEvent.RedirectPlayer.create(fallback.get(), FALLBACK_NOTICE));
+        Component disconnectScreen = renderMessage(
+                msg.noFallbackMessage(), kickedFromName, "", plainReason, msg.networkName());
+        event.setResult(KickedFromServerEvent.DisconnectPlayer.create(disconnectScreen));
     }
 }

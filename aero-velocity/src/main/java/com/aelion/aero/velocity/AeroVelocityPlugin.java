@@ -128,7 +128,8 @@ public final class AeroVelocityPlugin {
         }).delay(500L, TimeUnit.MILLISECONDS).repeat(500L, TimeUnit.MILLISECONDS).schedule();
         proxy.getEventManager().register(
                 this,
-                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, logger));
+                new BackendPlayerRouter(
+                        registryService, sessionTracker, joinQueueService, this::aeroConfig, logger));
         AeroVelocityCommand.register(this);
         logger.info("{} enabled on {}", AeroConstants.NAME, proxy.getVersion().getName());
     }
@@ -136,6 +137,20 @@ public final class AeroVelocityPlugin {
     @Subscribe
     public void onProxyShutdown(ProxyShutdownEvent event) {
         closed = true;
+        try {
+            AeroConfig.MessagesConfig msg = aeroConfig().messages();
+            net.kyori.adventure.text.Component shutdownMsg = BackendPlayerRouter.renderMessage(
+                    msg.proxyShutdown(), "", "", "", msg.networkName());
+            for (Player player : proxy.getAllPlayers()) {
+                try {
+                    player.disconnect(shutdownMsg);
+                } catch (RuntimeException ignored) {
+                    // Best-effort per-player shutdown screen.
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort shutdown messaging; proceed with teardown.
+        }
         if (joinQueueTickTask != null) {
             joinQueueTickTask.cancel();
             joinQueueTickTask = null;

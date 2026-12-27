@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Runtime configuration shared by Paper and Velocity.
@@ -23,9 +24,10 @@ public final class AeroConfig {
     private final ControlConfig control;
     private final ApiWhitelistConfig apiWhitelist;
     private final JoinQueueConfig joinQueue;
+    private final MessagesConfig messages;
 
     public AeroConfig(String panelUrl, String serverId, String token, ControlConfig control) {
-        this(panelUrl, serverId, token, false, control, ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
+        this(panelUrl, serverId, token, false, control, ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults(), MessagesConfig.defaults());
     }
 
     public AeroConfig(
@@ -35,7 +37,7 @@ public final class AeroConfig {
             boolean panelInsecureSsl,
             ControlConfig control
     ) {
-        this(panelUrl, serverId, token, panelInsecureSsl, control, ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
+        this(panelUrl, serverId, token, panelInsecureSsl, control, ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults(), MessagesConfig.defaults());
     }
 
     public AeroConfig(
@@ -46,7 +48,7 @@ public final class AeroConfig {
             ControlConfig control,
             ApiWhitelistConfig apiWhitelist
     ) {
-        this(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, JoinQueueConfig.defaults());
+        this(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, JoinQueueConfig.defaults(), MessagesConfig.defaults());
     }
 
     public AeroConfig(
@@ -58,6 +60,19 @@ public final class AeroConfig {
             ApiWhitelistConfig apiWhitelist,
             JoinQueueConfig joinQueue
     ) {
+        this(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, joinQueue, MessagesConfig.defaults());
+    }
+
+    public AeroConfig(
+            String panelUrl,
+            String serverId,
+            String token,
+            boolean panelInsecureSsl,
+            ControlConfig control,
+            ApiWhitelistConfig apiWhitelist,
+            JoinQueueConfig joinQueue,
+            MessagesConfig messages
+    ) {
         this.panelUrl = panelUrl == null ? "" : panelUrl.trim();
         this.serverId = serverId == null ? "" : serverId.trim();
         this.token = token == null ? "" : token.trim();
@@ -65,11 +80,12 @@ public final class AeroConfig {
         this.control = control == null ? ControlConfig.disabled() : control;
         this.apiWhitelist = apiWhitelist == null ? ApiWhitelistConfig.disabled() : apiWhitelist;
         this.joinQueue = joinQueue == null ? JoinQueueConfig.defaults() : joinQueue;
+        this.messages = messages == null ? MessagesConfig.defaults() : messages;
     }
 
     public static AeroConfig empty() {
         return new AeroConfig(
-                "", "", "", false, ControlConfig.disabled(), ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
+                "", "", "", false, ControlConfig.disabled(), ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults(), MessagesConfig.defaults());
     }
 
     public String panelUrl() {
@@ -101,6 +117,10 @@ public final class AeroConfig {
 
     public JoinQueueConfig joinQueue() {
         return joinQueue;
+    }
+
+    public MessagesConfig messages() {
+        return messages;
     }
 
     public boolean isPanelConfigured() {
@@ -150,7 +170,12 @@ public final class AeroConfig {
         if (jqObj instanceof Map) {
             joinQueue = JoinQueueConfig.fromMap((Map<String, Object>) jqObj);
         }
-        return new AeroConfig(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, joinQueue);
+        MessagesConfig messages = MessagesConfig.defaults();
+        Object msgObj = root.get("messages");
+        if (msgObj instanceof Map) {
+            messages = MessagesConfig.fromMap((Map<String, Object>) msgObj);
+        }
+        return new AeroConfig(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, joinQueue, messages);
     }
 
     private static String stringVal(Object value) {
@@ -498,6 +523,164 @@ public final class AeroConfig {
             } catch (NumberFormatException e) {
                 return defaultValue;
             }
+        }
+    }
+
+    /**
+     * Configurable proxy shutdown, drain, and fallback-rescue messages ({@code messages} in
+     * {@code config.yml}). Templates support MiniMessage formatting with unparsed placeholders:
+     * {@code <server>}, {@code <target>}, {@code <group>}, {@code <target_group>},
+     * {@code <reason>}, and {@code <network>}.
+     */
+    public static final class MessagesConfig {
+
+        public static final String DEFAULT_NETWORK_NAME = "Aelion";
+        public static final String DEFAULT_PROXY_SHUTDOWN =
+                "<yellow><network> is restarting. Please reconnect shortly.</yellow>";
+        public static final String DEFAULT_PROXY_DRAIN =
+                "<yellow>This proxy is restarting. Please reconnect shortly.</yellow>";
+        public static final String DEFAULT_BACKEND_DRAIN =
+                "<yellow>That server is currently draining or in maintenance.</yellow>";
+        public static final String DEFAULT_FALLBACK_RESCUE =
+                "<yellow>Your server (<group>) went offline. Moved you to <target_group>.</yellow>";
+        public static final String DEFAULT_NO_FALLBACK =
+                "<red>Your server (<group>) went offline and no fallback lobby is available. Please reconnect shortly.</red>";
+
+        private static final Pattern EPHEMERAL_SERVER_SUFFIX =
+                Pattern.compile("-(?:[a-z0-9]{6,10}-(?:drain|heal|\\d+)|drain|heal|\\d+)$");
+
+        private final String networkName;
+        private final String proxyShutdown;
+        private final String proxyDrain;
+        private final String backendDrain;
+        private final boolean fallbackRescueEnabled;
+        private final String fallbackRescueMessage;
+        private final boolean noFallbackEnabled;
+        private final String noFallbackMessage;
+
+        public MessagesConfig(
+                String networkName,
+                String proxyShutdown,
+                String proxyDrain,
+                String backendDrain,
+                boolean fallbackRescueEnabled,
+                String fallbackRescueMessage,
+                boolean noFallbackEnabled,
+                String noFallbackMessage
+        ) {
+            this.networkName = nonBlankOr(networkName, DEFAULT_NETWORK_NAME);
+            this.proxyShutdown = nonBlankOr(proxyShutdown, DEFAULT_PROXY_SHUTDOWN);
+            this.proxyDrain = nonBlankOr(proxyDrain, DEFAULT_PROXY_DRAIN);
+            this.backendDrain = nonBlankOr(backendDrain, DEFAULT_BACKEND_DRAIN);
+            this.fallbackRescueEnabled = fallbackRescueEnabled;
+            this.fallbackRescueMessage = nonBlankOr(fallbackRescueMessage, DEFAULT_FALLBACK_RESCUE);
+            this.noFallbackEnabled = noFallbackEnabled;
+            this.noFallbackMessage = nonBlankOr(noFallbackMessage, DEFAULT_NO_FALLBACK);
+        }
+
+        public static MessagesConfig defaults() {
+            return new MessagesConfig(
+                    DEFAULT_NETWORK_NAME,
+                    DEFAULT_PROXY_SHUTDOWN,
+                    DEFAULT_PROXY_DRAIN,
+                    DEFAULT_BACKEND_DRAIN,
+                    true,
+                    DEFAULT_FALLBACK_RESCUE,
+                    true,
+                    DEFAULT_NO_FALLBACK);
+        }
+
+        public String networkName() {
+            return networkName;
+        }
+
+        public String proxyShutdown() {
+            return proxyShutdown;
+        }
+
+        public String proxyDrain() {
+            return proxyDrain;
+        }
+
+        public String backendDrain() {
+            return backendDrain;
+        }
+
+        public boolean fallbackRescueEnabled() {
+            return fallbackRescueEnabled;
+        }
+
+        public String fallbackRescueMessage() {
+            return fallbackRescueMessage;
+        }
+
+        public boolean noFallbackEnabled() {
+            return noFallbackEnabled;
+        }
+
+        public String noFallbackMessage() {
+            return noFallbackMessage;
+        }
+
+        /**
+         * Strip generated ephemeral instance suffixes (e.g. {@code lobby-my4mzlr3-1} ->
+         * {@code lobby}, {@code solo-my5uoub5-drain} -> {@code solo}, {@code bedwars-4x2-2} ->
+         * {@code bedwars-4x2}) for friendly {@code <group>} / {@code <target_group>} placeholders.
+         */
+        public static String friendlyGroupName(String serverName) {
+            if (serverName == null) {
+                return "";
+            }
+            String trimmed = serverName.trim();
+            if (trimmed.isEmpty()) {
+                return "";
+            }
+            String stripped = EPHEMERAL_SERVER_SUFFIX.matcher(trimmed).replaceFirst("");
+            return stripped.isEmpty() ? trimmed : stripped;
+        }
+
+        private static String nonBlankOr(String value, String fallback) {
+            if (value == null) {
+                return fallback;
+            }
+            String trimmed = value.trim();
+            return trimmed.isEmpty() ? fallback : trimmed;
+        }
+
+        @SuppressWarnings("unchecked")
+        public static MessagesConfig fromMap(Map<String, Object> map) {
+            if (map == null) {
+                return defaults();
+            }
+            String networkName = stringVal(map.get("network-name"));
+            String proxyShutdown = stringVal(map.get("proxy-shutdown"));
+            String proxyDrain = stringVal(map.get("proxy-drain"));
+            String backendDrain = stringVal(map.get("backend-drain"));
+            boolean fallbackEnabled = true;
+            String fallbackMsg = "";
+            Object fbObj = map.get("fallback-rescue");
+            if (fbObj instanceof Map) {
+                Map<String, Object> fb = (Map<String, Object>) fbObj;
+                fallbackEnabled = boolVal(fb.get("enabled"), true);
+                fallbackMsg = stringVal(fb.get("message"));
+            }
+            boolean noFallbackEnabled = true;
+            String noFallbackMsg = "";
+            Object nfObj = map.get("no-fallback");
+            if (nfObj instanceof Map) {
+                Map<String, Object> nf = (Map<String, Object>) nfObj;
+                noFallbackEnabled = boolVal(nf.get("enabled"), true);
+                noFallbackMsg = stringVal(nf.get("message"));
+            }
+            return new MessagesConfig(
+                    networkName,
+                    proxyShutdown,
+                    proxyDrain,
+                    backendDrain,
+                    fallbackEnabled,
+                    fallbackMsg,
+                    noFallbackEnabled,
+                    noFallbackMsg);
         }
     }
 }

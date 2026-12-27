@@ -322,6 +322,13 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         return localState.customState();
     }
 
+    @Override
+    public void updateGameState(String gameState, boolean joinable, String gameGroup, String mapName) {
+        whitelistGuard.checkAccess("updateGameState", false);
+        localState.setLocalState(gameState);
+        localState.setLocalJoinable(joinable);
+    }
+
     private boolean connectPlayerInternal(final UUID playerId, final String proxyServerName) {
         if (playerId == null || Strings.isBlank(proxyServerName)) {
             return false;

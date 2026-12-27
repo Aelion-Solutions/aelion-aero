@@ -302,4 +302,39 @@ class AeroConfigMergeTest {
                 com.aelion.aero.common.control.ControlDrainRequest.MAX_COUNTDOWN_SECONDS,
                 drain.countdownSecondsOrDefault(10));
     }
+
+    @Test
+    void identityPreservesMessagesConfigAndFriendlyGroupNameStripsEphemeralSuffixes() throws Exception {
+        Files.write(temp.resolve("config.yml"), (
+                "config-version: 1\n"
+                        + "messages:\n"
+                        + "  network-name: \"ExampleNet\"\n"
+                        + "  proxy-shutdown: \"<gold><network> rebooting</gold>\"\n"
+                        + "  fallback-rescue:\n"
+                        + "    enabled: false\n"
+                        + "    message: \"<gray>Moved <group> -> <target_group></gray>\"\n"
+                        + "  no-fallback:\n"
+                        + "    enabled: false\n"
+                        + "    message: \"<red>No lobby for <group></red>\"\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(AeroIdentity.pathIn(temp), (
+                "{\n"
+                        + "  \"panelUrl\": \"https://panel.example\",\n"
+                        + "  \"serverId\": \"proxy-1\",\n"
+                        + "  \"token\": \"tok\"\n"
+                        + "}\n").getBytes(StandardCharsets.UTF_8));
+
+        AeroConfig cfg = AeroConfigLoader.loadMerged(temp);
+        assertEquals("ExampleNet", cfg.messages().networkName());
+        assertEquals("<gold><network> rebooting</gold>", cfg.messages().proxyShutdown());
+        assertFalse(cfg.messages().fallbackRescueEnabled());
+        assertFalse(cfg.messages().noFallbackEnabled());
+        assertEquals("<gray>Moved <group> -> <target_group></gray>", cfg.messages().fallbackRescueMessage());
+
+        assertEquals("lobby", AeroConfig.MessagesConfig.friendlyGroupName("lobby-my4mzlr3-1"));
+        assertEquals("bedwars-4x2", AeroConfig.MessagesConfig.friendlyGroupName("bedwars-4x2-my1ehzog-1"));
+        assertEquals("solo", AeroConfig.MessagesConfig.friendlyGroupName("solo-my5uoub5-drain"));
+        assertEquals("jumphero", AeroConfig.MessagesConfig.friendlyGroupName("jumphero-my5uoqm9-heal"));
+        assertEquals("lobby", AeroConfig.MessagesConfig.friendlyGroupName("lobby-2"));
+        assertEquals("hub", AeroConfig.MessagesConfig.friendlyGroupName("hub"));
+    }
 }
