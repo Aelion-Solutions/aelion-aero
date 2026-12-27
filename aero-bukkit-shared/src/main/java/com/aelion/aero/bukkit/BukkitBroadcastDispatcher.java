@@ -55,20 +55,22 @@ final class BukkitBroadcastDispatcher {
         try {
             Class<?> miniClass = Class.forName("net.kyori.adventure.text.minimessage.MiniMessage");
             Class<?> componentClass = Class.forName("net.kyori.adventure.text.Component");
-            miniInstance = miniClass.getMethod("miniMessage").invoke(null);
-            miniDeser = miniClass.getMethod("deserialize", String.class);
-            sendComp = Player.class.getMethod("sendMessage", componentClass);
-            sendBar = findMethod(Player.class, "sendActionBar", componentClass);
-            try {
-                Class<?> titleClass = Class.forName("net.kyori.adventure.title.Title");
-                Class<?> timesClass = Class.forName("net.kyori.adventure.title.Title$Times");
-                titleTimes = timesClass.getMethod("times", Duration.class, Duration.class, Duration.class);
-                titleCreate = titleClass.getMethod("title", componentClass, componentClass, timesClass);
-                showTitle = Player.class.getMethod("showTitle", titleClass);
-            } catch (Throwable ignored) {
-                titleTimes = null;
-                titleCreate = null;
-                showTitle = null;
+            miniInstance = buildSafeMiniMessage(miniClass);
+            if (miniInstance != null) {
+                miniDeser = miniClass.getMethod("deserialize", String.class);
+                sendComp = Player.class.getMethod("sendMessage", componentClass);
+                sendBar = findMethod(Player.class, "sendActionBar", componentClass);
+                try {
+                    Class<?> titleClass = Class.forName("net.kyori.adventure.title.Title");
+                    Class<?> timesClass = Class.forName("net.kyori.adventure.title.Title$Times");
+                    titleTimes = timesClass.getMethod("times", Duration.class, Duration.class, Duration.class);
+                    titleCreate = titleClass.getMethod("title", componentClass, componentClass, timesClass);
+                    showTitle = Player.class.getMethod("showTitle", titleClass);
+                } catch (Throwable ignored) {
+                    titleTimes = null;
+                    titleCreate = null;
+                    showTitle = null;
+                }
             }
         } catch (Throwable ignored) {
             miniInstance = null;
@@ -158,6 +160,41 @@ final class BukkitBroadcastDispatcher {
         return ControlBroadcastResponse.ok(delivered, type, targeted);
     }
 
+    /**
+     * Reflectively construct a strictly visual-only Adventure {@code MiniMessage} instance
+     * (color, decorations, gradient, rainbow, reset, newline — explicitly excluding click, hover,
+     * insertion, selector, nbt, score, font, keybind, translatable). Returns {@code null} if
+     * unavailable so callers fall back to legacy formatting rather than unrestricted MiniMessage.
+     */
+    private static Object buildSafeMiniMessage(Class<?> miniClass) {
+        try {
+            Class<?> tagResolverClass = Class.forName(
+                    "net.kyori.adventure.text.minimessage.tag.resolver.TagResolver");
+            Class<?> standardTagsClass = Class.forName(
+                    "net.kyori.adventure.text.minimessage.tag.standard.StandardTags");
+            Object tagBuilder = tagResolverClass.getMethod("builder").invoke(null);
+            Method addResolver = tagBuilder.getClass().getMethod("resolver", tagResolverClass);
+            String[] safeTagMethods = {
+                    "color",
+                    "decorations",
+                    "gradient",
+                    "rainbow",
+                    "reset",
+                    "newline"
+            };
+            for (String methodName : safeTagMethods) {
+                Object resolver = standardTagsClass.getMethod(methodName).invoke(null);
+                addResolver.invoke(tagBuilder, resolver);
+            }
+            Object safeTags = tagBuilder.getClass().getMethod("build").invoke(tagBuilder);
+            Object miniBuilder = miniClass.getMethod("builder").invoke(null);
+            miniBuilder.getClass().getMethod("tags", tagResolverClass).invoke(miniBuilder, safeTags);
+            return miniBuilder.getClass().getMethod("build").invoke(miniBuilder);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static int dispatchAdventure(
             ControlBroadcastRequest.Type type,
             ControlBroadcastRequest request,
@@ -166,12 +203,12 @@ final class BukkitBroadcastDispatcher {
     ) {
         try {
             Object msgComp = MINI_DESERIALIZE.invoke(
-                    MINI_MESSAGE, BroadcastText.toMiniMessage(request.getMessage()));
+                    MINI_MESSAGE, BroadcastText.toSafeMiniMessage(request.getMessage()));
             Object titleObj = null;
             if (type == ControlBroadcastRequest.Type.TITLE
                     && TITLE_CREATE != null && TITLE_TIMES != null && PLAYER_SHOW_TITLE != null) {
                 Object subComp = MINI_DESERIALIZE.invoke(
-                        MINI_MESSAGE, BroadcastText.toMiniMessage(request.getSubtitle()));
+                        MINI_MESSAGE, BroadcastText.toSafeMiniMessage(request.getSubtitle()));
                 Object times = TITLE_TIMES.invoke(
                         null,
                         Duration.ofMillis(request.effectiveFadeInMs()),

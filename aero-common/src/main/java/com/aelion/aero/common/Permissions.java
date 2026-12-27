@@ -21,6 +21,8 @@ public final class Permissions {
     public static final String DRAIN = "aelion.aero.drain";
     /** Broadcast chat/title/actionbar messages (`/ae broadcast`, `/aes broadcast`). */
     public static final String BROADCAST = "aelion.aero.broadcast";
+    /** Bypass proxy-side draining / maintenance server-connect guards. */
+    public static final String MAINTENANCE_BYPASS = "aelion.aero.maintenance.bypass";
 
     private Permissions() {
     }
@@ -58,6 +60,11 @@ public final class Permissions {
     /** Broadcast announcements (`broadcast`). Implied by `admin`. */
     public static boolean allowsBroadcast(Predicate<String> hasPermission) {
         return hasPermission.test(BROADCAST) || hasPermission.test(ADMIN);
+    }
+
+    /** Bypass proxy maintenance/drain routing blocks. Implied by `admin`. */
+    public static boolean allowsMaintenanceBypass(Predicate<String> hasPermission) {
+        return hasPermission.test(MAINTENANCE_BYPASS) || hasPermission.test(ADMIN);
     }
 
     /** Outer command gate: any Aero node. */

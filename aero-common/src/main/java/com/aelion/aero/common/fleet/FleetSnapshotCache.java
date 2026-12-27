@@ -15,10 +15,15 @@ import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
@@ -35,7 +40,9 @@ public final class FleetSnapshotCache {
 
     public static final long DEFAULT_PERIOD_MS = 2_000L;
     public static final long MAX_BACKOFF_MS = 30_000L;
+    public static final int MAX_LISTENERS = 128;
     private static final long WARN_COOLDOWN_MS = 30_000L;
+    private static final int LISTENER_QUEUE_CAPACITY = 64;
 
     private final Supplier<AeroConfig> configSupplier;
     private final Function<AeroConfig, PanelClient> clientFactory;
@@ -47,6 +54,8 @@ public final class FleetSnapshotCache {
     private final AtomicReference<ScheduledFuture<?>> periodicRef = new AtomicReference<ScheduledFuture<?>>();
     private final CopyOnWriteArrayList<Consumer<FleetSnapshot>> listeners =
             new CopyOnWriteArrayList<Consumer<FleetSnapshot>>();
+    private final AtomicReference<ExecutorService> listenerExecutorRef =
+            new AtomicReference<ExecutorService>();
     private final AtomicLong totalConditionalRequests = new AtomicLong(0L);
     private final AtomicLong etagNotModifiedCount = new AtomicLong(0L);
     private volatile long lastRttMillis = -1L;
@@ -137,11 +146,19 @@ public final class FleetSnapshotCache {
 
     /**
      * Register a listener invoked whenever a non-304 refresh produces a changed fleet snapshot.
+     * Bounded to {@link #MAX_LISTENERS} to prevent unbounded memory/CPU amplification.
      */
     public void addListener(Consumer<FleetSnapshot> listener) {
-        if (listener != null) {
-            listeners.addIfAbsent(listener);
+        if (listener == null) {
+            return;
         }
+        if (listeners.contains(listener)) {
+            return;
+        }
+        if (listeners.size() >= MAX_LISTENERS) {
+            throw new IllegalStateException("Maximum fleet snapshot listeners reached (" + MAX_LISTENERS + ")");
+        }
+        listeners.addIfAbsent(listener);
     }
 
     /**
@@ -249,6 +266,12 @@ public final class FleetSnapshotCache {
         } catch (PanelApiException e) {
             lastError = "Panel HTTP " + e.statusCode() + ": " + e.getMessage();
             recordFailure("Fleet refresh failed: " + lastError, null);
+        } catch (IllegalArgumentException e) {
+            // Clear cached ETags if a header/argument error occurs so polling can never wedge.
+            Snapshot cur = snapshotRef.get();
+            snapshotRef.set(new Snapshot(cur.fleetSnapshot, null, null));
+            lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            recordFailure("Fleet refresh failed (cleared cached ETags)", e);
         } catch (RuntimeException e) {
             lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             recordFailure("Fleet refresh failed", e);
@@ -257,19 +280,60 @@ public final class FleetSnapshotCache {
         }
     }
 
-    private void notifyListeners(FleetSnapshot published) {
+    private void notifyListeners(final FleetSnapshot published) {
         if (listeners.isEmpty()) {
             return;
         }
-        for (Consumer<FleetSnapshot> listener : listeners) {
-            try {
-                listener.accept(published);
-            } catch (VirtualMachineError fatal) {
-                throw fatal;
-            } catch (Throwable t) {
-                warn.accept("Fleet snapshot listener threw an exception", t);
+        ExecutorService exec = listenerExecutorRef.get();
+        for (final Consumer<FleetSnapshot> listener : listeners) {
+            if (exec != null && !exec.isShutdown()) {
+                try {
+                    exec.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            invokeListenerSafely(listener, published);
+                        }
+                    });
+                } catch (RuntimeException ignored) {
+                    // Executor shutting down or saturated; never block AeroIo.
+                }
+            } else {
+                invokeListenerSafely(listener, published);
             }
         }
+    }
+
+    private void invokeListenerSafely(Consumer<FleetSnapshot> listener, FleetSnapshot published) {
+        try {
+            listener.accept(published);
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Throwable t) {
+            warn.accept("Fleet snapshot listener threw an exception", t);
+        }
+    }
+
+    private static ExecutorService newListenerExecutor() {
+        final AtomicInteger ids = new AtomicInteger(1);
+        ThreadFactory factory = new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "aero-fleet-listener-" + ids.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            }
+        };
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1,
+                2,
+                30L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue<Runnable>(LISTENER_QUEUE_CAPACITY),
+                factory,
+                new ThreadPoolExecutor.DiscardOldestPolicy()
+        );
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
     }
 
     private void recordFailure(String message, Throwable thrown) {
@@ -289,6 +353,7 @@ public final class FleetSnapshotCache {
         if (io == null) {
             return;
         }
+        listenerExecutorRef.set(newListenerExecutor());
         ScheduledFuture<?> future = io.scheduleWithFixedDelay(new Runnable() {
             @Override
             public void run() {
@@ -302,6 +367,10 @@ public final class FleetSnapshotCache {
         ScheduledFuture<?> existing = periodicRef.getAndSet(null);
         if (existing != null) {
             existing.cancel(false);
+        }
+        ExecutorService exec = listenerExecutorRef.getAndSet(null);
+        if (exec != null) {
+            exec.shutdownNow();
         }
     }
 

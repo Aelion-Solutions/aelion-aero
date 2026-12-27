@@ -1,6 +1,15 @@
 dependencies {
     compileOnly("io.github.waterfallmc:waterfall-api:1.21-R0.3-SNAPSHOT")
     implementation(project(":aero-common"))
+
+    testImplementation("io.github.waterfallmc:waterfall-api:1.21-R0.3-SNAPSHOT")
+    testImplementation(platform("org.junit:junit-bom:5.14.5"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 tasks.processResources {

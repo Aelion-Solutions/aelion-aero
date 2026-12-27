@@ -53,6 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.title.Title;
@@ -64,6 +65,7 @@ import org.slf4j.Logger;
 final class ControlHttpServer {
 
     private static final int DEFAULT_DRAIN_COUNTDOWN = 10;
+    private static final long AUTH_FAIL_LOG_COOLDOWN_MS = 10_000L;
     private static final String DEFAULT_DRAIN_TEMPLATE =
             "Server draining in {seconds}s — transferring you shortly...";
 
@@ -72,11 +74,18 @@ final class ControlHttpServer {
     private final AeroVelocityPlugin plugin;
     private final BackendRegistryService registryService;
     private final AtomicBoolean shutdownRequested = new AtomicBoolean(false);
+    private final AtomicLong lastAuthFailLogMs = new AtomicLong(0L);
+    private final Object drainLock = new Object();
     private final Map<String, ScheduledTask> activeDrainTasks = new ConcurrentHashMap<>();
     private final AtomicInteger proxyDrainRemaining = new AtomicInteger(0);
     private volatile String boundAddress = "";
     private HttpServer server;
     private ExecutorService executor;
+
+    @FunctionalInterface
+    private interface EndpointHandler {
+        void handle(HttpExchange exchange) throws IOException;
+    }
 
     ControlHttpServer(
             Logger logger,
@@ -91,26 +100,26 @@ final class ControlHttpServer {
     }
 
     synchronized void start(AeroConfig.ControlConfig control) throws IOException {
-        stop();
-        if (!control.enabled()) {
+        if (control == null || !control.enabled()) {
+            stop();
             return;
         }
-        if (!control.isLoopbackBind()) {
-            throw new IOException("control.bind must be loopback (127.0.0.1 / ::1), got: " + control.bind());
-        }
-        if (control.token().isEmpty()) {
-            throw new IOException("control.token is required when control.enabled=true");
+        InetSocketAddress address = ControlHttpUtil.resolveLoopbackBindAddress(control);
+        if (control.token().length() < ControlHttpUtil.MIN_RECOMMENDED_TOKEN_LENGTH) {
+            logger.warn("SECURITY WARNING: control.token is shorter than {} characters; "
+                    + "use a high-entropy token of at least 32 characters.",
+                    ControlHttpUtil.MIN_RECOMMENDED_TOKEN_LENGTH);
         }
 
-        InetSocketAddress address = new InetSocketAddress(control.bind(), control.port());
+        stop();
+        ControlHttpUtil.configureServerTimeouts();
+
         HttpServer created = HttpServer.create(address, 0);
         ExecutorService pool = ControlHttpUtil.newControlExecutor();
         String expectedToken = control.token();
+        int actualPort = created.getAddress().getPort();
 
-        created.createContext(ControlApi.HEALTH_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.HEALTH_PATH, expectedToken, actualPort, exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -118,10 +127,7 @@ final class ControlHttpServer {
             sendJson(exchange, 200, buildStatusResponse());
         });
 
-        created.createContext(ControlApi.STATUS_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.STATUS_PATH, expectedToken, actualPort, exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -129,10 +135,7 @@ final class ControlHttpServer {
             sendJson(exchange, 200, buildStatusResponse());
         });
 
-        created.createContext(ControlApi.BACKENDS_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.BACKENDS_PATH, expectedToken, actualPort, exchange -> {
             String method = exchange.getRequestMethod();
             if ("GET".equalsIgnoreCase(method)) {
                 sendJson(exchange, 200, registryService.snapshot());
@@ -147,7 +150,7 @@ final class ControlHttpServer {
                 } catch (ControlHttpUtil.PayloadTooLargeException e) {
                     sendError(exchange, 413, "payload too large");
                 } catch (Exception e) {
-                    logger.warn("Failed to apply backends: {}", e.getMessage());
+                    logger.warn("Failed to apply backends: {}", Strings.sanitizeForLog(e.getMessage(), 256));
                     sendError(exchange, 400, "invalid backends payload");
                 }
                 return;
@@ -155,10 +158,7 @@ final class ControlHttpServer {
             sendError(exchange, 405, "method not allowed");
         });
 
-        created.createContext(ControlApi.DRAIN_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.DRAIN_PATH, expectedToken, actualPort, exchange -> {
             String method = exchange.getRequestMethod();
             if ("GET".equalsIgnoreCase(method)) {
                 sendJson(exchange, 200, ControlDrainResponse.of(
@@ -176,10 +176,7 @@ final class ControlHttpServer {
             sendError(exchange, 405, "method not allowed");
         });
 
-        created.createContext(ControlApi.SHUTDOWN_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.SHUTDOWN_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -188,10 +185,7 @@ final class ControlHttpServer {
             scheduleGracefulShutdown();
         });
 
-        created.createContext(ControlApi.PLAYERS_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.PLAYERS_PATH, expectedToken, actualPort, exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -199,10 +193,7 @@ final class ControlHttpServer {
             handleListPlayers(exchange);
         });
 
-        created.createContext(ControlApi.PLAYERS_KICK_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.PLAYERS_KICK_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -210,10 +201,7 @@ final class ControlHttpServer {
             handleKick(exchange);
         });
 
-        created.createContext(ControlApi.PLAYERS_TRANSFER_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.PLAYERS_TRANSFER_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -221,10 +209,7 @@ final class ControlHttpServer {
             handleTransfer(exchange);
         });
 
-        created.createContext(ControlApi.FLEET_NOTIFY_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.FLEET_NOTIFY_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -232,10 +217,7 @@ final class ControlHttpServer {
             handleFleetNotify(exchange);
         });
 
-        created.createContext(ControlApi.BROADCAST_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.BROADCAST_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -247,8 +229,31 @@ final class ControlHttpServer {
         created.start();
         this.server = created;
         this.executor = pool;
-        this.boundAddress = control.bind() + ":" + created.getAddress().getPort();
-        logger.info("Aero control API listening on {}:{}", control.bind(), control.port());
+        this.boundAddress = control.bind() + ":" + actualPort;
+        logger.info("Aero control API listening on {}:{}", control.bind(), actualPort);
+    }
+
+    private void registerEndpoint(
+            HttpServer target,
+            String exactPath,
+            String expectedToken,
+            int listeningPort,
+            EndpointHandler handler
+    ) {
+        target.createContext(exactPath, exchange -> {
+            try {
+                if (!ControlHttpUtil.matchesExactPath(exchange.getRequestURI().getPath(), exactPath)) {
+                    sendError(exchange, 404, "not found");
+                    return;
+                }
+                if (!authorize(exchange, expectedToken, listeningPort)) {
+                    return;
+                }
+                handler.handle(exchange);
+            } finally {
+                exchange.close();
+            }
+        });
     }
 
     synchronized boolean isListening() {
@@ -327,6 +332,12 @@ final class ControlHttpServer {
      * @return response, or {@code null} if a specific server was requested and is not registered
      */
     ControlDrainResponse executeDrainRequest(ControlDrainRequest req, Set<String> extraExcludes) {
+        synchronized (drainLock) {
+            return executeDrainRequestLocked(req, extraExcludes);
+        }
+    }
+
+    private ControlDrainResponse executeDrainRequestLocked(ControlDrainRequest req, Set<String> extraExcludes) {
         String serverName = Strings.isBlank(req.getServer()) ? null : BackendRegistryService.sanitizeName(req.getServer());
         String key = serverName == null ? "__proxy__" : serverName;
         ScheduledTask existingTask = activeDrainTasks.remove(key);
@@ -348,8 +359,12 @@ final class ControlHttpServer {
         }
 
         int countdown = req.countdownSecondsOrDefault(DEFAULT_DRAIN_COUNTDOWN);
-        String template = Strings.isBlank(req.getMessage()) ? DEFAULT_DRAIN_TEMPLATE : req.getMessage().trim();
-        String kickMessage = Strings.isBlank(req.getKickMessage()) ? "Server is restarting." : req.getKickMessage().trim();
+        String template = Strings.isBlank(req.getMessage())
+                ? DEFAULT_DRAIN_TEMPLATE
+                : Strings.sanitizeMessage(req.getMessage().trim(), 512, false);
+        String kickMessage = Strings.isBlank(req.getKickMessage())
+                ? "Server is restarting."
+                : Strings.sanitizeMessage(req.getKickMessage().trim(), 512, false);
         boolean showTitle = req.shouldBroadcastTitle();
         boolean shutdownAfter = req.shouldShutdownAfterDrain();
         Set<String> excludesCopy = extraExcludes == null ? Collections.emptySet() : new HashSet<>(extraExcludes);
@@ -370,6 +385,13 @@ final class ControlHttpServer {
             broadcastToPlayers(targetOpt.get().getPlayersConnected(), countdown, template, showTitle);
             AtomicInteger left = new AtomicInteger(countdown);
             ScheduledTask task = proxy.getScheduler().buildTask(plugin, () -> {
+                if (!registryService.isBackendDraining(serverName)) {
+                    ScheduledTask self = activeDrainTasks.remove(key);
+                    if (self != null) {
+                        self.cancel();
+                    }
+                    return;
+                }
                 Optional<RegisteredServer> srv = proxy.getServer(serverName);
                 if (srv.isEmpty() || srv.get().getPlayersConnected().isEmpty()) {
                     ScheduledTask self = activeDrainTasks.remove(key);
@@ -383,6 +405,9 @@ final class ControlHttpServer {
                     ScheduledTask self = activeDrainTasks.remove(key);
                     if (self != null) {
                         self.cancel();
+                    }
+                    if (!registryService.isBackendDraining(serverName)) {
+                        return;
                     }
                     registryService.evacuateServerForDrain(
                             serverName, excludesCopy, req.getTargetServer(), req.getTargetGroup(), kickMessage);
@@ -553,8 +578,11 @@ final class ControlHttpServer {
             sendError(exchange, 404, "player offline");
             return;
         }
-        String message = req.getMessage();
-        Component reason = Component.text(Strings.isBlank(message) ? "Kicked by Aelion Aero." : message);
+        String rawMessage = req.getMessage();
+        String safeMessage = Strings.isBlank(rawMessage)
+                ? "Kicked by Aelion Aero."
+                : Strings.sanitizeMessage(rawMessage, 512, false);
+        Component reason = Component.text(Strings.isBlank(safeMessage) ? "Kicked by Aelion Aero." : safeMessage);
         player.get().disconnect(reason);
         sendJson(exchange, 200, ControlPlayerActionResponse.ok());
     }
@@ -605,13 +633,14 @@ final class ControlHttpServer {
                 registryNames.add(entry.getName());
             }
         }
+        // Never perform blocking Panel HTTP calls on control worker threads; rely on FleetSnapshotCache.
         ControlTransferResolver.Result resolved = ControlTransferResolver.resolve(
                 req,
                 plugin.aeroConfig(),
                 fleet == null ? Collections.emptyList() : fleet.cache().listServers(),
                 fleetGroups,
                 registryNames,
-                plugin.panelClient());
+                null);
         if (resolved.isOk()) {
             Optional<RegisteredServer> target = proxy.getServer(resolved.proxyServerName());
             if (target.isPresent()) {
@@ -668,6 +697,8 @@ final class ControlHttpServer {
     }
 
     private static byte[] readBody(HttpExchange exchange) throws IOException {
+        String contentLength = exchange.getRequestHeaders().getFirst("Content-Length");
+        ControlHttpUtil.checkContentLength(contentLength, ControlHttpUtil.MAX_BODY_BYTES);
         try (InputStream in = exchange.getRequestBody()) {
             return ControlHttpUtil.readBodyBounded(in);
         }
@@ -697,14 +728,31 @@ final class ControlHttpServer {
         }).schedule();
     }
 
-    private boolean authorize(HttpExchange exchange, String expectedToken) throws IOException {
+    private boolean authorize(HttpExchange exchange, String expectedToken, int listeningPort) throws IOException {
         Headers headers = exchange.getRequestHeaders();
+        if (ControlHttpUtil.hasOriginHeader(headers.getFirst("Origin"))) {
+            sendError(exchange, 403, "forbidden origin");
+            return false;
+        }
+        if (!ControlHttpUtil.isValidLoopbackHostHeader(headers.getFirst("Host"), listeningPort)) {
+            sendError(exchange, 403, "invalid host header");
+            return false;
+        }
         String provided = headers.getFirst(ControlApi.TOKEN_HEADER);
         if (!ControlHttpUtil.constantTimeEquals(provided, expectedToken)) {
+            logAuthFailureRateLimited();
             sendError(exchange, 401, "unauthorized");
             return false;
         }
         return true;
+    }
+
+    private void logAuthFailureRateLimited() {
+        long now = System.currentTimeMillis();
+        long prev = lastAuthFailLogMs.get();
+        if (now - prev >= AUTH_FAIL_LOG_COOLDOWN_MS && lastAuthFailLogMs.compareAndSet(prev, now)) {
+            logger.warn("Rejected unauthorized loopback control API request (invalid or missing token)");
+        }
     }
 
     private void sendError(HttpExchange exchange, int status, String message) throws IOException {
@@ -718,6 +766,9 @@ final class ControlHttpServer {
     private void send(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        if (status >= 400) {
+            exchange.getResponseHeaders().set("Connection", "close");
+        }
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);

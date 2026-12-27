@@ -109,8 +109,13 @@ public final class ControlTransferResolver {
             try {
                 servers = FleetSnapshotCache.mapServers(panelClient.listServers());
                 groups = FleetSnapshotCache.mapGroups(panelClient.listGroups());
-            } catch (PanelNotConfiguredException | PanelApiException e) {
-                return Result.error("panel fleet unavailable: " + e.getMessage());
+            } catch (PanelNotConfiguredException e) {
+                return Result.error("panel fleet not configured");
+            } catch (PanelApiException e) {
+                int code = e.statusCode();
+                return Result.error(code > 0
+                        ? "panel fleet unavailable (HTTP " + code + ")"
+                        : "panel fleet unavailable");
             }
         }
 

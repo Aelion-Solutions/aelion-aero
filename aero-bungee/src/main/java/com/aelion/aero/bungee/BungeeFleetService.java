@@ -12,6 +12,7 @@ import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.FleetTransferResolver;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
 import java.util.Collections;
 import java.util.List;
@@ -26,9 +27,11 @@ import net.md_5.bungee.api.ProxyServer;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
+import net.md_5.bungee.api.plugin.Plugin;
 
 /**
- * Platform-neutral {@link AeroFleetService} implementation on BungeeCord/Waterfall proxies.
+ * Platform-neutral {@link AeroFleetService} implementation on BungeeCord/Waterfall proxies,
+ * guarded by {@link ApiWhitelistGuard} for full parity with Bukkit/Paper.
  */
 final class BungeeFleetService implements AeroFleetService {
 
@@ -37,6 +40,7 @@ final class BungeeFleetService implements AeroFleetService {
     private final Supplier<BackendRegistryService> registrySupplier;
     private final Supplier<JoinQueueService> joinQueueSupplier;
     private final FleetSnapshotCache cache;
+    private final ApiWhitelistGuard whitelistGuard;
     private final LocalServerState localState;
     private final AeroIo aeroIo;
 
@@ -70,6 +74,29 @@ final class BungeeFleetService implements AeroFleetService {
                         logger.log(Level.WARNING, msg, err);
                     }
                 });
+        this.whitelistGuard = new ApiWhitelistGuard(
+                () -> {
+                    AeroConfig cfg = configSupplier == null ? null : configSupplier.get();
+                    return cfg == null ? AeroConfig.ApiWhitelistConfig.disabled() : cfg.apiWhitelist();
+                },
+                this::resolvePluginName,
+                (msg, err) -> logger.log(Level.WARNING, msg));
+    }
+
+    private String resolvePluginName(Class<?> callerClass) {
+        if (callerClass == null || proxy == null || proxy.getPluginManager() == null) {
+            return null;
+        }
+        ClassLoader targetLoader = callerClass.getClassLoader();
+        if (targetLoader == null) {
+            return null;
+        }
+        for (Plugin p : proxy.getPluginManager().getPlugins()) {
+            if (p != null && p.getClass().getClassLoader() == targetLoader && p.getDescription() != null) {
+                return p.getDescription().getName();
+            }
+        }
+        return null;
     }
 
     void start() {
@@ -90,42 +117,54 @@ final class BungeeFleetService implements AeroFleetService {
 
     @Override
     public boolean isConfigured() {
+        whitelistGuard.checkAccess("isConfigured", true);
         AeroConfig cfg = configSupplier.get();
         return cfg != null && cfg.isPanelConfigured();
     }
 
     @Override
     public void refresh() {
+        whitelistGuard.checkAccess("refresh", false);
         cache.refresh();
     }
 
     @Override
     public List<FleetServerSnapshot> listServers() {
+        whitelistGuard.checkAccess("listServers", true);
         return cache.listServers();
     }
 
     @Override
     public List<FleetGroupSnapshot> listGroups() {
+        whitelistGuard.checkAccess("listGroups", true);
         return cache.listGroups();
     }
 
     @Override
     public FleetSnapshot snapshot() {
+        whitelistGuard.checkAccess("snapshot", true);
         return cache.snapshot();
     }
 
     @Override
     public void addFleetListener(Consumer<FleetSnapshot> listener) {
+        whitelistGuard.checkAccess("addFleetListener", false);
         cache.addListener(listener);
     }
 
     @Override
     public void removeFleetListener(Consumer<FleetSnapshot> listener) {
+        whitelistGuard.checkAccess("removeFleetListener", false);
         cache.removeListener(listener);
     }
 
     @Override
     public boolean connectPlayer(UUID playerId, String proxyServerName) {
+        whitelistGuard.checkAccess("connectPlayer", false);
+        return connectPlayerInternal(playerId, proxyServerName);
+    }
+
+    private boolean connectPlayerInternal(UUID playerId, String proxyServerName) {
         if (playerId == null || Strings.isBlank(proxyServerName)) {
             return false;
         }
@@ -146,6 +185,7 @@ final class BungeeFleetService implements AeroFleetService {
 
     @Override
     public boolean kickPlayer(UUID playerId, String message) {
+        whitelistGuard.checkAccess("kickPlayer", false);
         if (playerId == null) {
             return false;
         }
@@ -153,23 +193,27 @@ final class BungeeFleetService implements AeroFleetService {
         if (player == null) {
             return false;
         }
-        String reason = Strings.isBlank(message) ? "Kicked by Aelion Aero." : message;
-        player.disconnect(TextComponent.fromLegacy(reason));
+        String reason = Strings.isBlank(message)
+                ? "Kicked by Aelion Aero."
+                : Strings.sanitizeMessage(message, 512, false);
+        player.disconnect(TextComponent.fromLegacy(Strings.isBlank(reason) ? "Kicked by Aelion Aero." : reason));
         return true;
     }
 
     @Override
     public boolean transferToServer(UUID playerId, String serverIdOrName) {
+        whitelistGuard.checkAccess("transferToServer", false);
         if (playerId == null || Strings.isBlank(serverIdOrName)) {
             return false;
         }
         FleetServerSnapshot resolved = FleetTransferResolver.findServer(cache.listServers(), serverIdOrName);
         String target = resolved != null ? FleetTransferResolver.proxyNameOf(resolved) : serverIdOrName.trim();
-        return connectPlayer(playerId, target);
+        return connectPlayerInternal(playerId, target);
     }
 
     @Override
     public boolean transferToGroup(UUID playerId, String groupIdOrName) {
+        whitelistGuard.checkAccess("transferToGroup", false);
         if (playerId == null || Strings.isBlank(groupIdOrName)) {
             return false;
         }
@@ -179,12 +223,12 @@ final class BungeeFleetService implements AeroFleetService {
             Optional<ServerInfo> cached = registry.resolveJoinableGroupTarget(
                     groupIdOrName, Collections.emptySet(), Collections.emptyMap(), groups);
             if (cached.isPresent()) {
-                return connectPlayer(playerId, cached.get().getName());
+                return connectPlayerInternal(playerId, cached.get().getName());
             }
         }
         FleetGroupSnapshot group = FleetTransferResolver.findGroup(groups, groupIdOrName);
         FleetServerSnapshot member = FleetTransferResolver.pickJoinableMember(group);
-        if (connectPlayer(playerId, FleetTransferResolver.proxyNameOf(member))) {
+        if (connectPlayerInternal(playerId, FleetTransferResolver.proxyNameOf(member))) {
             return true;
         }
         JoinQueueService queue = joinQueueSupplier == null ? null : joinQueueSupplier.get();
@@ -196,31 +240,37 @@ final class BungeeFleetService implements AeroFleetService {
 
     @Override
     public void setLocalJoinable(boolean joinable) {
+        whitelistGuard.checkAccess("setLocalJoinable", false);
         localState.setLocalJoinable(joinable);
     }
 
     @Override
     public void clearLocalJoinable() {
+        whitelistGuard.checkAccess("clearLocalJoinable", false);
         localState.clearLocalJoinable();
     }
 
     @Override
     public Boolean getLocalJoinable() {
+        whitelistGuard.checkAccess("getLocalJoinable", true);
         return localState.localJoinable();
     }
 
     @Override
     public void setLocalState(String state) {
+        whitelistGuard.checkAccess("setLocalState", false);
         localState.setLocalState(state);
     }
 
     @Override
     public void clearLocalState() {
+        whitelistGuard.checkAccess("clearLocalState", false);
         localState.clearLocalState();
     }
 
     @Override
     public String getLocalState() {
+        whitelistGuard.checkAccess("getLocalState", true);
         return localState.customState();
     }
 }

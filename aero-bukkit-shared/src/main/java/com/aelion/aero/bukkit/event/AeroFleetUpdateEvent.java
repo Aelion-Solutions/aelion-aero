@@ -3,6 +3,7 @@ package com.aelion.aero.bukkit.event;
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.api.FleetSnapshot;
+import com.aelion.aero.common.security.ApiWhitelistGuard;
 import java.util.List;
 import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
@@ -22,6 +23,7 @@ public final class AeroFleetUpdateEvent extends Event {
 
     public AeroFleetUpdateEvent(FleetSnapshot snapshot) {
         super(false);
+        ApiWhitelistGuard.requireInternalAeroCaller("AeroFleetUpdateEvent.<init>");
         this.snapshot = snapshot == null ? FleetSnapshot.empty() : snapshot;
     }
 

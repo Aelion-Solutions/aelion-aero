@@ -2,11 +2,13 @@ package com.aelion.aero.common.api;
 
 import com.aelion.aero.common.AeroVersion;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.control.ControlHttpUtil;
 import com.aelion.aero.common.json.AeroJson;
 import com.aelion.aero.common.util.Strings;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -21,6 +23,10 @@ import okhttp3.ResponseBody;
  * {@link PanelClient} using OkHttp and Bearer server token.
  */
 public final class HttpPanelClient implements PanelClient {
+
+    /** Maximum accepted Panel HTTP response body size (4 MiB). */
+    public static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_ETAG_LENGTH = 256;
 
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
     private static final TypeReference<List<ServerInfoResponse>> SERVER_LIST_TYPE =
@@ -88,20 +94,22 @@ public final class HttpPanelClient implements PanelClient {
     public ConditionalListResult<ServerInfoResponse> listServersConditional(String ifNoneMatch) {
         requireConfigured();
         Request.Builder builder = baseRequest(PanelPaths.SERVERS).get();
-        if (Strings.isNotBlank(ifNoneMatch)) {
-            builder.header("If-None-Match", ifNoneMatch.trim());
+        String safeEtag = sanitizeEtag(ifNoneMatch);
+        if (safeEtag != null) {
+            builder.header("If-None-Match", safeEtag);
         }
-        return sendConditionalList(builder.build(), SERVER_LIST_TYPE, ifNoneMatch);
+        return sendConditionalList(builder.build(), SERVER_LIST_TYPE, safeEtag);
     }
 
     @Override
     public ConditionalListResult<GroupInfoResponse> listGroupsConditional(String ifNoneMatch) {
         requireConfigured();
         Request.Builder builder = baseRequest(PanelPaths.GROUPS).get();
-        if (Strings.isNotBlank(ifNoneMatch)) {
-            builder.header("If-None-Match", ifNoneMatch.trim());
+        String safeEtag = sanitizeEtag(ifNoneMatch);
+        if (safeEtag != null) {
+            builder.header("If-None-Match", safeEtag);
         }
-        return sendConditionalList(builder.build(), GROUP_LIST_TYPE, ifNoneMatch);
+        return sendConditionalList(builder.build(), GROUP_LIST_TYPE, safeEtag);
     }
 
     @Override
@@ -196,9 +204,9 @@ public final class HttpPanelClient implements PanelClient {
         try (Response response = httpClient.newCall(request).execute()) {
             recordRtt(startNanos);
             int status = response.code();
-            String etag = response.header("ETag");
+            String etag = sanitizeEtag(response.header("ETag"));
             if (status == 304) {
-                return ConditionalListResult.notModified(Strings.isNotBlank(etag) ? etag : previousEtag);
+                return ConditionalListResult.notModified(etag != null ? etag : sanitizeEtag(previousEtag));
             }
             String body = readBody(response);
             if (status < 200 || status >= 300) {
@@ -223,7 +231,37 @@ public final class HttpPanelClient implements PanelClient {
 
     private static String readBody(Response response) throws IOException {
         ResponseBody body = response.body();
-        return body == null ? "" : body.string();
+        if (body == null) {
+            return "";
+        }
+        long declaredLen = body.contentLength();
+        if (declaredLen > MAX_RESPONSE_BYTES) {
+            throw new IOException("Panel response body exceeds " + MAX_RESPONSE_BYTES + " bytes");
+        }
+        byte[] bytes = ControlHttpUtil.readBodyBounded(body.byteStream(), MAX_RESPONSE_BYTES);
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Validate an HTTP ETag header value so malformed/non-ASCII values can never cause
+     * {@link Request.Builder#header(String, String)} to throw {@link IllegalArgumentException}.
+     */
+    public static String sanitizeEtag(String raw) {
+        if (Strings.isBlank(raw)) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() > MAX_ETAG_LENGTH) {
+            return null;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            // Printable US-ASCII only (0x20..0x7E); rejects CR/LF/CTL/non-ASCII.
+            if (c < 0x20 || c > 0x7E) {
+                return null;
+            }
+        }
+        return trimmed;
     }
 
     private static String trimTrailingSlash(String url) {

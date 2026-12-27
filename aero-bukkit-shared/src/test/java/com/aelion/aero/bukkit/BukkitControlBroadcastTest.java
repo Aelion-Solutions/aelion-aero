@@ -7,6 +7,7 @@ import com.aelion.aero.common.ControlApi;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.ControlBroadcastRequest;
 import com.aelion.aero.common.control.ControlBroadcastResponse;
+import com.aelion.aero.common.control.ControlHttpUtil;
 import com.aelion.aero.common.json.AeroJson;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.ByteArrayOutputStream;
@@ -114,19 +115,39 @@ class BukkitControlBroadcastTest {
             assertEquals(3, globalJson.path("delivered").asInt());
             assertEquals(false, globalJson.path("targeted").asBoolean());
 
-            // 7. Oversized >1 MiB body -> 413 Payload Too Large
-            StringBuilder huge = new StringBuilder(1024 * 1024 + 128);
-            huge.append("{\"type\":\"chat\",\"message\":\"");
-            for (int i = 0; i < 1024 * 1024 + 32; i++) {
-                huge.append('a');
-            }
-            huge.append("\"}");
-            HttpResult tooLarge = request(
-                    "POST",
-                    base + ControlApi.BROADCAST_PATH,
-                    "secret-token",
-                    huge.toString());
-            assertEquals(413, tooLarge.status);
+            // 7. Browser Origin header -> 403 Forbidden (anti-CSRF / anti-DNS-rebinding)
+            int badOriginStatus = rawHttpStatus(
+                    port,
+                    "GET " + ControlApi.PLAYERS_PATH + " HTTP/1.1\r\n"
+                            + "Host: 127.0.0.1:" + port + "\r\n"
+                            + "Origin: https://evil.example\r\n"
+                            + ControlApi.TOKEN_HEADER + ": secret-token\r\n"
+                            + "Connection: close\r\n\r\n");
+            assertEquals(403, badOriginStatus);
+
+            // 8. Non-loopback Host header -> 403 Forbidden (anti-DNS-rebinding)
+            int badHostStatus = rawHttpStatus(
+                    port,
+                    "GET " + ControlApi.PLAYERS_PATH + " HTTP/1.1\r\n"
+                            + "Host: evil.example:" + port + "\r\n"
+                            + ControlApi.TOKEN_HEADER + ": secret-token\r\n"
+                            + "Connection: close\r\n\r\n");
+            assertEquals(403, badHostStatus);
+
+            // 9. Non-exact subpath on prefix context -> 404 Not Found
+            HttpResult subpath = request("GET", base + ControlApi.HEALTH_PATH + "/extra", "secret-token", null);
+            assertEquals(404, subpath.status);
+
+            // 10. Oversized >1 MiB Content-Length rejected early -> 413 Payload Too Large
+            int tooLargeStatus = rawHttpStatus(
+                    port,
+                    "POST " + ControlApi.BROADCAST_PATH + " HTTP/1.1\r\n"
+                            + "Host: 127.0.0.1:" + port + "\r\n"
+                            + ControlApi.TOKEN_HEADER + ": secret-token\r\n"
+                            + "Content-Type: application/json\r\n"
+                            + "Content-Length: " + (ControlHttpUtil.MAX_BODY_BYTES + 128) + "\r\n"
+                            + "Connection: close\r\n\r\n");
+            assertEquals(413, tooLargeStatus);
         } finally {
             server.stop();
         }
@@ -139,6 +160,22 @@ class BukkitControlBroadcastTest {
         HttpResult(int status, String body) {
             this.status = status;
             this.body = body;
+        }
+    }
+
+    private static int rawHttpStatus(int port, String rawRequest) throws Exception {
+        try (java.net.Socket socket = new java.net.Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(3000);
+            OutputStream out = socket.getOutputStream();
+            out.write(rawRequest.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            String statusLine = reader.readLine();
+            assertTrue(statusLine != null && statusLine.startsWith("HTTP/1."),
+                    "Expected HTTP status line, got: " + statusLine);
+            String[] parts = statusLine.split(" ");
+            return Integer.parseInt(parts[1]);
         }
     }
 

@@ -116,6 +116,39 @@ class FleetNotifyDiffTest {
         assertTrue(delivered.get(0).contains("lobby-1 stopped"));
     }
 
+    @Test
+    void deliverPushedCapsBatchSizeAndSanitizesChatFormattingAndNewlines() {
+        AtomicReference<com.aelion.aero.common.config.AeroConfig> cfg =
+                new AtomicReference<>(com.aelion.aero.common.config.AeroConfig.empty());
+        List<String> delivered = new ArrayList<>();
+        FleetNotifyService service = new FleetNotifyService(cfg::get, (id, line) -> delivered.add(line));
+        service.setEnabled(UUID.randomUUID(), true);
+
+        ControlFleetNotifyRequest.ControlFleetNotifyEvent spoof =
+                new ControlFleetNotifyRequest.ControlFleetNotifyEvent();
+        spoof.setId("s1");
+        spoof.setName("§cFake\n§4[ADMIN] Spoof");
+        spoof.setStatus("running");
+        spoof.setGroupId("g1");
+        spoof.setGroupName("§kObf\r\nGroup");
+        String formatted = FleetNotifyService.formatEvent(spoof);
+        org.junit.jupiter.api.Assertions.assertFalse(formatted.contains("§"));
+        org.junit.jupiter.api.Assertions.assertFalse(formatted.contains("\n"));
+        org.junit.jupiter.api.Assertions.assertFalse(formatted.contains("\r"));
+
+        List<ControlFleetNotifyRequest.ControlFleetNotifyEvent> flood = new ArrayList<>();
+        for (int i = 0; i < FleetNotifyService.MAX_EVENTS_PER_PUSH + 100; i++) {
+            ControlFleetNotifyRequest.ControlFleetNotifyEvent e =
+                    new ControlFleetNotifyRequest.ControlFleetNotifyEvent();
+            e.setId("srv-" + i);
+            e.setName("srv-" + i);
+            e.setStatus("running");
+            flood.add(e);
+        }
+        int sent = service.deliverPushed(flood);
+        assertEquals(FleetNotifyService.MAX_EVENTS_PER_PUSH, sent);
+    }
+
     private static FleetNotifySnapshot snap(
             String id, String name, String status, String groupId, String groupName
     ) {

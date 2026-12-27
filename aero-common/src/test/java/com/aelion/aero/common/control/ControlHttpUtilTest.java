@@ -57,4 +57,51 @@ class ControlHttpUtilTest {
         }
         assertTrue(exec.isShutdown());
     }
+
+    @Test
+    void hostOriginPathContentLengthAndLoopbackBindValidation() throws Exception {
+        // Host header validation
+        assertTrue(ControlHttpUtil.isValidLoopbackHostHeader("127.0.0.1:25580", 25580));
+        assertTrue(ControlHttpUtil.isValidLoopbackHostHeader("localhost:25580", 25580));
+        assertTrue(ControlHttpUtil.isValidLoopbackHostHeader("[::1]:25580", 25580));
+        assertTrue(ControlHttpUtil.isValidLoopbackHostHeader("127.0.0.1", 25580));
+        assertFalse(ControlHttpUtil.isValidLoopbackHostHeader("127.0.0.1:9999", 25580));
+        assertFalse(ControlHttpUtil.isValidLoopbackHostHeader("evil.example:25580", 25580));
+        assertFalse(ControlHttpUtil.isValidLoopbackHostHeader("192.168.1.10:25580", 25580));
+        assertFalse(ControlHttpUtil.isValidLoopbackHostHeader("", 25580));
+        assertFalse(ControlHttpUtil.isValidLoopbackHostHeader(null, 25580));
+
+        // Origin header detection
+        assertTrue(ControlHttpUtil.hasOriginHeader("https://evil.example"));
+        assertFalse(ControlHttpUtil.hasOriginHeader(null));
+        assertFalse(ControlHttpUtil.hasOriginHeader("   "));
+
+        // Exact path matching
+        assertTrue(ControlHttpUtil.matchesExactPath("/v1/health", "/v1/health"));
+        assertFalse(ControlHttpUtil.matchesExactPath("/v1/health/extra", "/v1/health"));
+        assertFalse(ControlHttpUtil.matchesExactPath("/v1/players/other", "/v1/players"));
+
+        // Early Content-Length check
+        ControlHttpUtil.checkContentLength("512", 1024);
+        assertThrows(ControlHttpUtil.PayloadTooLargeException.class,
+                () -> ControlHttpUtil.checkContentLength(String.valueOf(ControlHttpUtil.MAX_BODY_BYTES + 1),
+                        ControlHttpUtil.MAX_BODY_BYTES));
+        assertThrows(IllegalArgumentException.class,
+                () -> ControlHttpUtil.checkContentLength("-1", 1024));
+        assertThrows(IllegalArgumentException.class,
+                () -> ControlHttpUtil.checkContentLength("abc", 1024));
+
+        // Loopback bind resolution
+        com.aelion.aero.common.config.AeroConfig.ControlConfig okCfg =
+                new com.aelion.aero.common.config.AeroConfig.ControlConfig(true, "127.0.0.1", 25580, "token-123");
+        assertTrue(ControlHttpUtil.resolveLoopbackBindAddress(okCfg).getAddress().isLoopbackAddress());
+
+        com.aelion.aero.common.config.AeroConfig.ControlConfig nonLoopback =
+                new com.aelion.aero.common.config.AeroConfig.ControlConfig(true, "0.0.0.0", 25580, "token-123");
+        assertThrows(java.io.IOException.class, () -> ControlHttpUtil.resolveLoopbackBindAddress(nonLoopback));
+
+        com.aelion.aero.common.config.AeroConfig.ControlConfig emptyToken =
+                new com.aelion.aero.common.config.AeroConfig.ControlConfig(true, "127.0.0.1", 25580, "");
+        assertThrows(java.io.IOException.class, () -> ControlHttpUtil.resolveLoopbackBindAddress(emptyToken));
+    }
 }

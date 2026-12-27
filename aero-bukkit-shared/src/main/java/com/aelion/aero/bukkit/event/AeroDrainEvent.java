@@ -1,5 +1,6 @@
 package com.aelion.aero.bukkit.event;
 
+import com.aelion.aero.common.security.ApiWhitelistGuard;
 import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
 
@@ -17,6 +18,7 @@ public final class AeroDrainEvent extends Event {
 
     public AeroDrainEvent(boolean draining, String reason, int countdownSeconds, String targetGroup) {
         super(false);
+        ApiWhitelistGuard.requireInternalAeroCaller("AeroDrainEvent.<init>");
         this.draining = draining;
         this.reason = reason == null ? "" : reason;
         this.countdownSeconds = Math.max(0, countdownSeconds);

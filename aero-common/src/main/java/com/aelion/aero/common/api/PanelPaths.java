@@ -1,5 +1,9 @@
 package com.aelion.aero.common.api;
 
+import com.aelion.aero.common.util.Strings;
+import java.io.UnsupportedEncodingException;
+import java.net.URLEncoder;
+
 /**
  * Intended Aero panel REST paths (not necessarily live in cloud yet).
  */
@@ -15,6 +19,18 @@ public final class PanelPaths {
     }
 
     public static String server(String serverId) {
-        return SERVERS + "/" + serverId;
+        if (Strings.isBlank(serverId)) {
+            throw new IllegalArgumentException("serverId must not be blank");
+        }
+        String trimmed = serverId.trim();
+        if (".".equals(trimmed) || "..".equals(trimmed)) {
+            throw new IllegalArgumentException("serverId must not be a relative path segment");
+        }
+        try {
+            String encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20");
+            return SERVERS + "/" + encoded;
+        } catch (UnsupportedEncodingException e) {
+            throw new IllegalStateException("UTF-8 unavailable", e);
+        }
     }
 }

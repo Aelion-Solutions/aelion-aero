@@ -146,6 +146,17 @@ class ConnectionTacticsTest {
                 ConnectionTactics.pickInitialServerExcluding(candidates, removing, null, new Random(1)));
     }
 
+    @Test
+    void pickInitialNeverLeaksIntoNonLobbyBackendsWhenNoLobbyOrTryAvailable() {
+        List<ConnectionTactics.Candidate> onlyBackends = Arrays.asList(
+                new ConnectionTactics.Candidate(
+                        "arena-1", "bedwars", "balance", 0, 16, true, true, ProxyBackendRole.BACKEND),
+                new ConnectionTactics.Candidate(
+                        "maint-1", "dev", "balance", 0, 10, false, true, ProxyBackendRole.BACKEND)
+        );
+        assertNull(ConnectionTactics.pickInitialServer(onlyBackends, null, null, new Random(1)));
+    }
+
     private static ConnectionTactics.Candidate candidate(String name, int players) {
         return new ConnectionTactics.Candidate(
                 name, "g1", "balance", players, 20, true, true, ProxyBackendRole.LOBBY);

@@ -6,6 +6,10 @@ import java.util.Locale;
 /**
  * Classifies backend disconnect / kick reasons on proxies to decide whether a player should be
  * redirected to a healthy fallback lobby instead of being disconnected from the network.
+ *
+ * <p>Uses an allowlist of known infrastructure/restart/drain disconnect signals (fail-closed /
+ * default-disconnect) so explicit admin kicks, anti-cheat disconnects, and localized moderation
+ * actions are never silently converted into lobby redirects.
  */
 public final class BackendKickFallbackPolicy {
 
@@ -30,15 +34,43 @@ public final class BackendKickFallbackPolicy {
             "already connected"
     };
 
+    private static final String[] INFRASTRUCTURE_KEYWORDS = {
+            "server closed",
+            "server is restarting",
+            "server restarting",
+            "this server is restarting",
+            "server is shutting down",
+            "server shutting down",
+            "proxy is restarting",
+            "server is draining",
+            "server draining",
+            "server went offline",
+            "readtimeoutexception",
+            "timed out",
+            "connection reset",
+            "broken pipe",
+            "closedchannel",
+            "end of stream",
+            "lost connection"
+    };
+
     private BackendKickFallbackPolicy() {
     }
 
     /**
      * Returns {@code true} when a kick reason represents an infrastructure / backend crash /
      * restart / drain event that should redirect the player to a healthy Aero lobby, and
-     * {@code false} when it looks like a moderation or explicit policy kick/ban.
+     * {@code false} for explicit kicks, moderation, anti-cheat, or unknown custom reasons.
      */
     public static boolean shouldFallback(String plainReason) {
+        return shouldFallback(plainReason, false);
+    }
+
+    /**
+     * Same as {@link #shouldFallback(String)} with an explicit signal for whether the backend
+     * is currently marked draining on the proxy.
+     */
+    public static boolean shouldFallback(String plainReason, boolean backendDraining) {
         if (Strings.isBlank(plainReason)) {
             return true;
         }
@@ -48,6 +80,14 @@ public final class BackendKickFallbackPolicy {
                 return false;
             }
         }
-        return true;
+        if (backendDraining) {
+            return true;
+        }
+        for (String keyword : INFRASTRUCTURE_KEYWORDS) {
+            if (lower.contains(keyword)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

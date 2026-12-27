@@ -192,6 +192,93 @@ class JoinQueueServiceTest {
         assertEquals(JoinQueueService.EnqueueStatus.DISABLED, disabledQueue.enqueue(p3, "g1").status());
     }
 
+    @Test
+    void rejectsUnknownGroupsCanonicalizesGroupIdAndNameAndSanitizesDisplay() {
+        AtomicLong clock = new AtomicLong(10_000L);
+        FakeBridge bridge = new FakeBridge();
+        bridge.canonicalGroups.put("bedwars", "grp_bw");
+        bridge.canonicalGroups.put("grp_bw", "grp_bw");
+        bridge.displayNames.put("bedwars", "§cBedWars\n§lSpoof");
+        bridge.displayNames.put("grp_bw", "§cBedWars\n§lSpoof");
+
+        AeroConfig.JoinQueueConfig cfg = new AeroConfig.JoinQueueConfig(true, 10, 5, 1500L);
+        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L));
+
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        UUID p3 = UUID.randomUUID();
+        bridge.online.addAll(Arrays.asList(p1, p2, p3));
+
+        // Non-existent group rejected BEFORE consuming any queue slot
+        assertEquals(JoinQueueService.EnqueueStatus.INVALID, queue.enqueue(p1, "non-existent").status());
+        assertEquals(0, queue.totalQueued());
+
+        // Enqueue via groupName and via groupId land in the SAME canonical FIFO deque
+        JoinQueueService.EnqueueResult r1 = queue.enqueue(p1, "bedwars");
+        JoinQueueService.EnqueueResult r2 = queue.enqueue(p2, "grp_bw");
+        assertEquals(JoinQueueService.EnqueueStatus.QUEUED, r1.status());
+        assertEquals(1, r1.position());
+        assertEquals(JoinQueueService.EnqueueStatus.QUEUED, r2.status());
+        assertEquals(2, r2.position());
+        assertEquals(1, queue.activeGroupCount());
+        assertEquals(2, queue.queuedCountForGroup("bedwars"));
+        assertEquals(2, queue.queuedCountForGroup("grp_bw"));
+
+        // ActionBar and timeout chat have § and newlines stripped from displayGroup
+        String bar = bridge.actionBars.get(p1).get(0);
+        assertFalse(bar.contains("§"));
+        assertFalse(bar.contains("\n"));
+        assertTrue(bar.contains("BedWars Spoof"));
+
+        clock.addAndGet(15_000L);
+        queue.tick();
+        String timeoutMsg = bridge.chats.get(p1).get(0);
+        assertFalse(timeoutMsg.contains("\n"));
+        assertFalse(timeoutMsg.contains("§cBedWars"));
+    }
+
+    @Test
+    void expiredHeadIsEvictedInlineWithoutBlockingValidWaitersAndInFlightPreventsOverAllocation() {
+        AtomicLong clock = new AtomicLong(100_000L);
+        FakeBridge bridge = new FakeBridge();
+        AeroConfig.JoinQueueConfig cfg = new AeroConfig.JoinQueueConfig(true, 10, 200, 1500L);
+        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L), 5_000L);
+
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+        UUID p3 = UUID.randomUUID();
+        bridge.online.addAll(Arrays.asList(p1, p2, p3));
+
+        queue.enqueue(p1, "skywars");
+        clock.addAndGet(5_000L);
+        queue.enqueue(p2, "skywars");
+        queue.enqueue(p3, "skywars");
+
+        // Advance past p1's 10s TTL (at 111s), while p2 and p3 are still valid (expire at 115s)
+        clock.addAndGet(6_000L);
+        // Backend arrives with capacity 1 (live count stays 0 while transfer is in flight!)
+        bridge.serversByGroup.put("skywars", Collections.singletonList(
+                new ServerSpec("sky-1", "skywars", "balance", 0, 1, true)));
+
+        // Flush MUST evict expired p1 inline AND immediately transfer valid p2 (not break on p1!)
+        int moved = queue.flushGroup("skywars");
+        assertEquals(1, moved);
+        assertEquals(1, bridge.transfers.size());
+        assertEquals(p2, bridge.transfers.get(0).playerId);
+        assertTrue(bridge.chats.get(p1).stream().anyMatch(m -> m.contains("timed out")));
+
+        // Immediate second flush while p2's transfer is still in flight (live players still 0)
+        // MUST NOT over-allocate p3 onto full sky-1!
+        assertEquals(0, queue.flushGroup("skywars"));
+        assertEquals(1, bridge.transfers.size());
+        assertTrue(queue.isQueued(p3));
+
+        // Once reservation TTL expires (or releaseInFlightReservation is called), next flush proceeds
+        queue.releaseInFlightReservation(p2);
+        assertEquals(1, queue.flushGroup("skywars"));
+        assertEquals(p3, bridge.transfers.get(1).playerId);
+    }
+
     private static final class ServerSpec {
         final String name;
         final String group;
@@ -223,9 +310,28 @@ class JoinQueueServiceTest {
     private static final class FakeBridge implements JoinQueueService.Bridge {
         final Set<UUID> online = new HashSet<UUID>();
         final Map<String, List<ServerSpec>> serversByGroup = new HashMap<String, List<ServerSpec>>();
+        final Map<String, String> canonicalGroups = new HashMap<String, String>();
+        final Map<String, String> displayNames = new HashMap<String, String>();
         final List<TransferRecord> transfers = new ArrayList<TransferRecord>();
         final Map<UUID, List<String>> actionBars = new HashMap<UUID, List<String>>();
         final Map<UUID, List<String>> chats = new HashMap<UUID, List<String>>();
+
+        @Override
+        public String resolveCanonicalGroupKey(String groupKey) {
+            if (canonicalGroups.isEmpty()) {
+                return groupKey == null ? null : groupKey.trim();
+            }
+            return groupKey == null ? null : canonicalGroups.get(groupKey.trim().toLowerCase());
+        }
+
+        @Override
+        public String resolveDisplayGroupName(String groupKey) {
+            if (displayNames.isEmpty()) {
+                return groupKey == null ? "" : groupKey.trim();
+            }
+            String found = groupKey == null ? null : displayNames.get(groupKey.trim().toLowerCase());
+            return found != null ? found : (groupKey == null ? "" : groupKey.trim());
+        }
 
         @Override
         public boolean isPlayerOnline(UUID playerId) {

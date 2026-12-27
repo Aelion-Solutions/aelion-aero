@@ -142,6 +142,48 @@ class SelfStatusReporterDebounceTest {
         }
     }
 
+    @Test
+    void debouncedPushHonorsBackoffDuringPanelFailures() throws Exception {
+        AeroConfig cfg = new AeroConfig(
+                "https://panel.example", "srv-1", "token-1", AeroConfig.ControlConfig.disabled());
+        AtomicReference<AeroConfig> configRef = new AtomicReference<>(cfg);
+
+        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        CountDownLatch firstAttempt = new CountDownLatch(1);
+        PanelClient failingClient = new StubStatusClient(req -> {
+            attempts.incrementAndGet();
+            firstAttempt.countDown();
+            throw new com.aelion.aero.common.api.PanelApiException(503, "unavailable");
+        });
+
+        try (AeroIo io = new AeroIo()) {
+            LocalServerState localState = new LocalServerState();
+            SelfStatusReporter reporter = new SelfStatusReporter(
+                    configRef,
+                    () -> "Arena",
+                    () -> 1,
+                    () -> 16,
+                    () -> null,
+                    () -> false,
+                    localState,
+                    c -> failingClient,
+                    io,
+                    Logger.getLogger("test"),
+                    15L);
+            localState.setOnChangeListener(reporter::triggerDebounced);
+
+            localState.setLocalState("STATE_A");
+            assertTrue(firstAttempt.await(1, TimeUnit.SECONDS));
+
+            // Rapidly alternate state while backoff is active; must NOT flood Panel!
+            for (int i = 0; i < 6; i++) {
+                localState.setLocalState(i % 2 == 0 ? "STATE_B" : "STATE_A");
+                Thread.sleep(25L);
+            }
+            assertEquals(1, attempts.get(), "Debounced pushes must honor failure backoff instead of flooding");
+        }
+    }
+
     private static final class StubStatusClient implements PanelClient {
         private final java.util.function.Consumer<SelfStatusRequest> onPost;
 

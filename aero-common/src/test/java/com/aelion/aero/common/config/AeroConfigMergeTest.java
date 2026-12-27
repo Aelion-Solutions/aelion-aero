@@ -255,4 +255,51 @@ class AeroConfigMergeTest {
         assertEquals(350, cfg.joinQueue().maxQueueSize());
         assertEquals(2000L, cfg.joinQueue().actionbarIntervalMs());
     }
+
+    @Test
+    void identityWriteSetsOwnerOnlyPermissionsOnPosixAndPanelHostNeverLeaksCredentials() throws Exception {
+        Path ae = AeroIdentity.pathIn(temp);
+        AeroIdentity id = new AeroIdentity();
+        id.setPanelUrl("https://panel.example");
+        id.setServerId("srv_1");
+        id.setToken("super-secret-token");
+        AeroIdentity.write(ae, id);
+        assertTrue(Files.isRegularFile(ae));
+        if (temp.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> perms = Files.getPosixFilePermissions(ae);
+            assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(perms));
+        }
+
+        // Non-RFC2396 host with embedded credentials yields null URI.getHost() -> must NOT return raw panelUrl!
+        AeroConfig badHost = new AeroConfig(
+                "https://user:supersecret@my_panel/path",
+                "srv_1",
+                "tok",
+                AeroConfig.ControlConfig.disabled());
+        String display = badHost.panelHostForDisplay();
+        assertFalse(display.contains("supersecret"));
+        assertEquals("(invalid host)", display);
+    }
+
+    @Test
+    void jsonMapperEnforcesNestingDepthAndDrainRequestCapsCountdown() {
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 64; i++) {
+            deep.append("{\"a\":");
+        }
+        deep.append("1");
+        for (int i = 0; i < 64; i++) {
+            deep.append('}');
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(
+                Exception.class,
+                () -> com.aelion.aero.common.json.AeroJson.mapper().readTree(deep.toString()));
+
+        com.aelion.aero.common.control.ControlDrainRequest drain =
+                new com.aelion.aero.common.control.ControlDrainRequest();
+        drain.setCountdownSeconds(Integer.MAX_VALUE);
+        assertEquals(
+                com.aelion.aero.common.control.ControlDrainRequest.MAX_COUNTDOWN_SECONDS,
+                drain.countdownSecondsOrDefault(10));
+    }
 }

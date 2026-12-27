@@ -7,10 +7,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aelion.aero.common.config.AeroConfig.ApiWhitelistConfig;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandleProxies;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class ApiWhitelistGuardTest {
@@ -147,5 +154,142 @@ class ApiWhitelistGuardTest {
             guard.checkCaller("kickPlayer", false, "com.evil.Caller" + i, "Evil" + i);
         }
         assertEquals(1200, warnings.size());
+    }
+
+    @Test
+    void spoofedInternalPackageFromUntrustedClassLoaderIsRejected() throws Exception {
+        ApiWhitelistConfig enforceCfg = new ApiWhitelistConfig(
+                true,
+                ApiWhitelistConfig.Mode.ENFORCE,
+                false,
+                Collections.singletonList("AelionSigns"),
+                Collections.<String>emptyList()
+        );
+        ApiWhitelistGuard guard = new ApiWhitelistGuard(() -> enforceCfg, cls -> "EvilPlugin", (m, t) -> {});
+
+        // String-only checkCaller must reject com.aelion.aero.* when pluginName is not AelionAero.
+        assertThrows(SecurityException.class,
+                () -> guard.checkCaller("kickPlayer", false, "com.aelion.aero.Spoof", "EvilPlugin"));
+
+        // Define a genuine class named com.aelion.aero.common.security.SpoofInvoker in a child ClassLoader
+        // (different ClassLoader from ApiWhitelistGuard!) and verify BOTH checkCallerClass and live StackWalker reject it.
+        ClassLoader spoofLoader = new ChildDefiningClassLoader(ApiWhitelistGuard.class.getClassLoader());
+        Class<?> spoofClass = spoofLoader.loadClass(SpoofInvoker.class.getName());
+        assertFalse(ApiWhitelistGuard.isGenuineInternalAeroClass(spoofClass));
+        assertThrows(SecurityException.class,
+                () -> guard.checkCallerClass("kickPlayer", false, spoofClass));
+
+        Runnable invoker = (Runnable) spoofClass
+                .getConstructor(ApiWhitelistGuard.class)
+                .newInstance(guard);
+        assertThrows(SecurityException.class, invoker::run);
+    }
+
+    @Test
+    void plumbingOnlyStackFailsClosedInEnforceMode() throws Throwable {
+        ApiWhitelistConfig enforceCfg = new ApiWhitelistConfig(
+                true,
+                ApiWhitelistConfig.Mode.ENFORCE,
+                false,
+                Collections.singletonList("AelionSigns"),
+                Collections.<String>emptyList()
+        );
+        ApiWhitelistGuard guard = new ApiWhitelistGuard(() -> enforceCfg, cls -> null, (m, t) -> {});
+
+        // Bind guard.checkAccess("kickPlayer", false) into a JDK-generated proxy Runnable and run on a fresh Thread
+        // so ONLY java.*/jdk.* plumbing frames exist on the stack.
+        MethodHandle target = MethodHandles.lookup().findVirtual(
+                ApiWhitelistGuard.class,
+                "checkAccess",
+                MethodType.methodType(void.class, String.class, boolean.class));
+        MethodHandle bound = MethodHandles.insertArguments(target, 0, guard, "kickPlayer", Boolean.FALSE);
+        Runnable jdkProxy = MethodHandleProxies.asInterfaceInstance(Runnable.class, bound);
+
+        AtomicReference<Throwable> thrown = new AtomicReference<Throwable>();
+        Thread t = new Thread(() -> {
+            try {
+                jdkProxy.run();
+            } catch (Throwable err) {
+                thrown.set(err);
+            }
+        });
+        // Wait: lambda above adds ApiWhitelistGuardTest frame; pass jdkProxy directly to Thread!
+        Thread purePlumbingThread = new Thread(jdkProxy, "pure-plumbing-test");
+        purePlumbingThread.setUncaughtExceptionHandler((thread, err) -> thrown.set(err));
+        purePlumbingThread.start();
+        purePlumbingThread.join(5_000L);
+        assertTrue(thrown.get() instanceof SecurityException,
+                "Expected SecurityException on plumbing-only stack, got: " + thrown.get());
+    }
+
+    @Test
+    void confusedDeputyThroughWhitelistedHelperIsBlocked() {
+        ApiWhitelistConfig enforceCfg = new ApiWhitelistConfig(
+                true,
+                ApiWhitelistConfig.Mode.ENFORCE,
+                false,
+                Collections.<String>emptyList(),
+                Collections.singletonList("org.example.whitelisted")
+        );
+        ApiWhitelistGuard guard = new ApiWhitelistGuard(() -> enforceCfg, cls -> "SomePlugin", (m, t) -> {});
+
+        // Direct call from whitelisted helper (under internal test) succeeds.
+        assertDoesNotThrow(
+                () -> org.example.whitelisted.WhitelistedHelper.forwardCheckAccess(guard, "kickPlayer", false));
+
+        // Call from untrusted caller THROUGH whitelisted helper MUST fail closed!
+        assertThrows(SecurityException.class,
+                () -> org.example.untrusted.UntrustedCaller.invokeThroughWhitelistedHelper(
+                        guard, "kickPlayer", false));
+    }
+
+    public static final class SpoofInvoker implements Runnable {
+        private final ApiWhitelistGuard guard;
+
+        public SpoofInvoker(ApiWhitelistGuard guard) {
+            this.guard = guard;
+        }
+
+        @Override
+        public void run() {
+            guard.checkAccess("kickPlayer", false);
+        }
+    }
+
+    /**
+     * Child-first ClassLoader that reloads {@link SpoofInvoker} in an isolated ClassLoader
+     * while delegating all other classes (including {@link ApiWhitelistGuard}) to the parent.
+     */
+    private static final class ChildDefiningClassLoader extends ClassLoader {
+        ChildDefiningClassLoader(ClassLoader parent) {
+            super(parent);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (SpoofInvoker.class.getName().equals(name)) {
+                String res = name.replace('.', '/') + ".class";
+                try (InputStream in = getParent().getResourceAsStream(res)) {
+                    if (in == null) {
+                        throw new ClassNotFoundException(name);
+                    }
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    byte[] bytes = out.toByteArray();
+                    Class<?> defined = defineClass(name, bytes, 0, bytes.length);
+                    if (resolve) {
+                        resolveClass(defined);
+                    }
+                    return defined;
+                } catch (Exception e) {
+                    throw new ClassNotFoundException(name, e);
+                }
+            }
+            return super.loadClass(name, resolve);
+        }
     }
 }

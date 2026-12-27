@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -53,6 +54,7 @@ final class BukkitControlHttpServer {
     private static final String SHUTDOWN_KICK = ChatColor.YELLOW + "Server is shutting down.";
     private static final String DEFAULT_KICK = ChatColor.YELLOW + "Kicked by Aelion Aero.";
     private static final long SYNC_TIMEOUT_SECONDS = 5L;
+    private static final long AUTH_FAIL_LOG_COOLDOWN_MS = 10_000L;
 
     private final JavaPlugin plugin;
     private final Logger logger;
@@ -60,6 +62,7 @@ final class BukkitControlHttpServer {
     private final Supplier<BukkitFleetService> fleetSupplier;
     private final BooleanSupplier readySupplier;
     private final AtomicBoolean shutdownRequested = new AtomicBoolean(false);
+    private final AtomicLong lastAuthFailLogMs = new AtomicLong(0L);
     private volatile OnlineRoster roster;
     private volatile Supplier<PanelClient> panelClientSupplier;
     private volatile ServerTelemetryCollector telemetryCollector;
@@ -67,8 +70,14 @@ final class BukkitControlHttpServer {
     private volatile LocalServerState localState;
     private volatile BroadcastHandler broadcastHandler;
     private volatile String boundAddress = "";
+    private volatile int boundPort;
     private HttpServer server;
     private ExecutorService executor;
+
+    @FunctionalInterface
+    private interface EndpointHandler {
+        void handle(HttpExchange exchange) throws IOException;
+    }
 
     @FunctionalInterface
     interface BroadcastHandler {
@@ -160,27 +169,29 @@ final class BukkitControlHttpServer {
     }
 
     synchronized void start(AeroConfig.ControlConfig control) throws IOException {
-        stop();
-        shutdownRequested.set(false);
-        if (!control.enabled()) {
+        if (control == null || !control.enabled()) {
+            stop();
+            shutdownRequested.set(false);
             return;
         }
-        if (!control.isLoopbackBind()) {
-            throw new IOException("control.bind must be loopback (127.0.0.1 / ::1), got: " + control.bind());
-        }
-        if (control.token().isEmpty()) {
-            throw new IOException("control.token is required when control.enabled=true");
+        // Validate loopback bind, resolved InetAddress, and token BEFORE stopping an active server.
+        InetSocketAddress address = ControlHttpUtil.resolveLoopbackBindAddress(control);
+        if (control.token().length() < ControlHttpUtil.MIN_RECOMMENDED_TOKEN_LENGTH) {
+            logger.warning("SECURITY WARNING: control.token is shorter than "
+                    + ControlHttpUtil.MIN_RECOMMENDED_TOKEN_LENGTH
+                    + " characters; use a high-entropy token of at least 32 characters.");
         }
 
-        InetSocketAddress address = new InetSocketAddress(control.bind(), control.port());
+        stop();
+        shutdownRequested.set(false);
+        ControlHttpUtil.configureServerTimeouts();
+
         HttpServer created = HttpServer.create(address, 0);
         ExecutorService pool = ControlHttpUtil.newControlExecutor();
         final String expectedToken = control.token();
+        final int actualPort = created.getAddress().getPort();
 
-        created.createContext(ControlApi.HEALTH_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.HEALTH_PATH, expectedToken, actualPort, exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -188,10 +199,7 @@ final class BukkitControlHttpServer {
             handleHealthOrStatus(exchange);
         });
 
-        created.createContext(ControlApi.STATUS_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.STATUS_PATH, expectedToken, actualPort, exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -199,10 +207,7 @@ final class BukkitControlHttpServer {
             handleHealthOrStatus(exchange);
         });
 
-        created.createContext(ControlApi.DRAIN_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.DRAIN_PATH, expectedToken, actualPort, exchange -> {
             String method = exchange.getRequestMethod();
             if ("GET".equalsIgnoreCase(method)) {
                 handleGetDrain(exchange);
@@ -215,10 +220,7 @@ final class BukkitControlHttpServer {
             sendError(exchange, 405, "method not allowed");
         });
 
-        created.createContext(ControlApi.SHUTDOWN_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.SHUTDOWN_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -227,10 +229,7 @@ final class BukkitControlHttpServer {
             scheduleGracefulShutdown();
         });
 
-        created.createContext(ControlApi.PLAYERS_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.PLAYERS_PATH, expectedToken, actualPort, exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -238,10 +237,7 @@ final class BukkitControlHttpServer {
             handleListPlayers(exchange);
         });
 
-        created.createContext(ControlApi.PLAYERS_KICK_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.PLAYERS_KICK_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -249,10 +245,7 @@ final class BukkitControlHttpServer {
             handleKick(exchange);
         });
 
-        created.createContext(ControlApi.PLAYERS_TRANSFER_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.PLAYERS_TRANSFER_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -260,10 +253,7 @@ final class BukkitControlHttpServer {
             handleTransfer(exchange);
         });
 
-        created.createContext(ControlApi.BROADCAST_PATH, exchange -> {
-            if (!authorize(exchange, expectedToken)) {
-                return;
-            }
+        registerEndpoint(created, ControlApi.BROADCAST_PATH, expectedToken, actualPort, exchange -> {
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendError(exchange, 405, "method not allowed");
                 return;
@@ -275,8 +265,32 @@ final class BukkitControlHttpServer {
         created.start();
         this.server = created;
         this.executor = pool;
-        this.boundAddress = control.bind() + ":" + created.getAddress().getPort();
-        logger.info("Aero control API listening on " + control.bind() + ":" + control.port());
+        this.boundPort = actualPort;
+        this.boundAddress = control.bind() + ":" + actualPort;
+        logger.info("Aero control API listening on " + control.bind() + ":" + actualPort);
+    }
+
+    private void registerEndpoint(
+            HttpServer target,
+            String exactPath,
+            String expectedToken,
+            int listeningPort,
+            EndpointHandler handler
+    ) {
+        target.createContext(exactPath, exchange -> {
+            try {
+                if (!ControlHttpUtil.matchesExactPath(exchange.getRequestURI().getPath(), exactPath)) {
+                    sendError(exchange, 404, "not found");
+                    return;
+                }
+                if (!authorize(exchange, expectedToken, listeningPort)) {
+                    return;
+                }
+                handler.handle(exchange);
+            } finally {
+                exchange.close();
+            }
+        });
     }
 
     synchronized void stop() {
@@ -284,6 +298,7 @@ final class BukkitControlHttpServer {
             server.stop(0);
             server = null;
         }
+        this.boundPort = 0;
         this.boundAddress = "";
         if (executor != null) {
             executor.shutdownNow();
@@ -458,13 +473,16 @@ final class BukkitControlHttpServer {
             sendError(exchange, 503, "server shutting down");
             return;
         }
-        final String message = req.getMessage();
+        final String rawMessage = req.getMessage();
+        final String safeMessage = Strings.isBlank(rawMessage)
+                ? DEFAULT_KICK
+                : Strings.sanitizeMessage(rawMessage, 512, false);
         boolean ok;
         try {
             Boolean result = callSyncBounded(() -> {
                 Player player = Bukkit.getPlayer(uuid);
                 if (player != null && player.isOnline()) {
-                    player.kickPlayer(Strings.isBlank(message) ? DEFAULT_KICK : message);
+                    player.kickPlayer(Strings.isBlank(safeMessage) ? DEFAULT_KICK : safeMessage);
                     return Boolean.TRUE;
                 }
                 return Boolean.FALSE;
@@ -506,14 +524,14 @@ final class BukkitControlHttpServer {
             return;
         }
         final BukkitFleetService fleet = fleetSupplier == null ? null : fleetSupplier.get();
-        Supplier<PanelClient> clients = panelClientSupplier;
+        // Never perform blocking Panel HTTP calls on control worker threads; rely on FleetSnapshotCache.
         final ControlTransferResolver.Result resolved = ControlTransferResolver.resolve(
                 req,
                 configRef.get(),
                 fleet == null ? Collections.emptyList() : fleet.listServers(),
                 fleet == null ? Collections.emptyList() : fleet.listGroups(),
                 null,
-                clients == null ? null : clients.get());
+                null);
         if (!resolved.isOk()) {
             sendError(exchange, 400, resolved.error());
             return;
@@ -579,6 +597,8 @@ final class BukkitControlHttpServer {
     }
 
     private static byte[] readBody(HttpExchange exchange) throws IOException {
+        String contentLength = exchange.getRequestHeaders().getFirst("Content-Length");
+        ControlHttpUtil.checkContentLength(contentLength, ControlHttpUtil.MAX_BODY_BYTES);
         try (InputStream in = exchange.getRequestBody()) {
             return ControlHttpUtil.readBodyBounded(in);
         }
@@ -595,14 +615,31 @@ final class BukkitControlHttpServer {
         }
     }
 
-    private boolean authorize(HttpExchange exchange, String expectedToken) throws IOException {
+    private boolean authorize(HttpExchange exchange, String expectedToken, int listeningPort) throws IOException {
         Headers headers = exchange.getRequestHeaders();
+        if (ControlHttpUtil.hasOriginHeader(headers.getFirst("Origin"))) {
+            sendError(exchange, 403, "forbidden origin");
+            return false;
+        }
+        if (!ControlHttpUtil.isValidLoopbackHostHeader(headers.getFirst("Host"), listeningPort)) {
+            sendError(exchange, 403, "invalid host header");
+            return false;
+        }
         String provided = headers.getFirst(ControlApi.TOKEN_HEADER);
         if (!ControlHttpUtil.constantTimeEquals(provided, expectedToken)) {
+            logAuthFailureRateLimited();
             sendError(exchange, 401, "unauthorized");
             return false;
         }
         return true;
+    }
+
+    private void logAuthFailureRateLimited() {
+        long now = System.currentTimeMillis();
+        long prev = lastAuthFailLogMs.get();
+        if (now - prev >= AUTH_FAIL_LOG_COOLDOWN_MS && lastAuthFailLogMs.compareAndSet(prev, now)) {
+            logger.warning("Rejected unauthorized loopback control API request (invalid or missing token)");
+        }
     }
 
     private void sendError(HttpExchange exchange, int status, String message) throws IOException {
@@ -616,6 +653,9 @@ final class BukkitControlHttpServer {
     private void send(HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        if (status >= 400) {
+            exchange.getResponseHeaders().set("Connection", "close");
+        }
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);
