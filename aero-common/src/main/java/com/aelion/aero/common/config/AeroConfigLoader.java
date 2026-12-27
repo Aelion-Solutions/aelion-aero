@@ -1,5 +1,8 @@
 package com.aelion.aero.common.config;
 
+import com.fasterxml.jackson.core.JsonLocation;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import java.io.IOException;
@@ -28,8 +31,56 @@ public final class AeroConfigLoader {
         loaderOptions.setCodePointLimit((int) MAX_CONFIG_FILE_BYTES);
         YAMLFactory factory = YAMLFactory.builder()
                 .loaderOptions(loaderOptions)
+                .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION)
                 .build();
         return new ObjectMapper(factory);
+    }
+
+    /**
+     * Build a fail-closed {@link AeroConfig} when {@code config.yml} fails to parse or exceeds
+     * bounds. Never invokes unbounded platform YAML loaders. Preserves an already-enabled API
+     * whitelist on reload, otherwise enforces {@link AeroConfig.ApiWhitelistConfig#failClosed()},
+     * and overlays {@code aero.ae} identity if readable.
+     */
+    public static AeroConfig loadFailClosedFallback(
+            Path dataDirectory,
+            AeroConfig previous,
+            boolean isReload
+    ) {
+        AeroConfig.ApiWhitelistConfig whitelist = (isReload && previous != null && previous.apiWhitelist().enabled())
+                ? previous.apiWhitelist()
+                : AeroConfig.ApiWhitelistConfig.failClosed();
+        AeroConfig base = new AeroConfig(
+                "",
+                "",
+                "",
+                false,
+                AeroConfig.ControlConfig.disabled(),
+                whitelist,
+                AeroConfig.JoinQueueConfig.defaults(),
+                AeroConfig.ShutdownMessagesConfig.defaults());
+        if (dataDirectory != null) {
+            Path identityPath = AeroIdentity.pathIn(dataDirectory);
+            if (Files.isRegularFile(identityPath)) {
+                try {
+                    AeroIdentity identity = AeroIdentity.load(identityPath);
+                    return identity.applyOnto(base);
+                } catch (Exception ignored) {
+                    // Fall through to fail-closed base config without identity.
+                }
+            }
+        }
+        return base;
+    }
+
+    static IOException sanitizedYamlParseException(String fileName, JsonProcessingException e) {
+        JsonLocation loc = e == null ? null : e.getLocation();
+        if (loc != null && loc.getLineNr() > 0) {
+            return new IOException("Invalid YAML syntax in " + fileName
+                    + " at line " + loc.getLineNr()
+                    + (loc.getColumnNr() > 0 ? ", column " + loc.getColumnNr() : ""));
+        }
+        return new IOException("Invalid YAML syntax in " + fileName);
     }
 
     /**
@@ -73,6 +124,8 @@ public final class AeroConfigLoader {
         try (InputStream in = Files.newInputStream(path)) {
             Map<String, Object> root = YAML.readValue(in, Map.class);
             return AeroConfig.fromMap(root);
+        } catch (JsonProcessingException e) {
+            throw sanitizedYamlParseException("config.yml", e);
         }
     }
 
@@ -84,6 +137,8 @@ public final class AeroConfigLoader {
             }
             Map<String, Object> root = YAML.readValue(in, Map.class);
             return AeroConfig.fromMap(root);
+        } catch (JsonProcessingException e) {
+            throw sanitizedYamlParseException(resourceName, e);
         }
     }
 }

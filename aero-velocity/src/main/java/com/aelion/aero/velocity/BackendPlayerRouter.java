@@ -32,7 +32,9 @@ import org.slf4j.Logger;
 final class BackendPlayerRouter {
 
     /** Equivalent to Velocity PostOrder.EARLY; runs before default priority (0) routers. */
-    private static final short EARLY_PRIORITY = 16383;
+    static final short EARLY_PRIORITY = 16383;
+    /** Equivalent to Velocity PostOrder.LAST; runs after NORMAL/LATE routing plugins to enforce drain gates. */
+    static final short LAST_PRIORITY = -32768;
     private static final Component DRAIN_DENY = Component.text(
             "This proxy is restarting. Please reconnect shortly.",
             NamedTextColor.YELLOW
@@ -71,7 +73,7 @@ final class BackendPlayerRouter {
         this.logger = logger;
     }
 
-    @Subscribe(priority = EARLY_PRIORITY)
+    @Subscribe(priority = LAST_PRIORITY)
     public void onLogin(LoginEvent event) {
         if (registryService.isProxyDraining()) {
             Component custom = VelocityShutdownMessages.formatProxyShutdown(currentConfig());
@@ -124,10 +126,11 @@ final class BackendPlayerRouter {
     }
 
     /**
-     * Enforce draining / maintenance state on ALL backend connections (including mid-session
-     * {@code /server}, lobby signs, and BungeeCord {@code Connect} plugin messages).
+     * Enforce draining / maintenance state at {@link #LAST_PRIORITY} ({@code PostOrder.LAST}) on
+     * ALL backend connections so {@code NORMAL}/{@code LATE} routing, party, or forced-host
+     * plugins cannot override drain enforcement for non-bypass players.
      */
-    @Subscribe(priority = EARLY_PRIORITY)
+    @Subscribe(priority = LAST_PRIORITY)
     public void onServerPreConnect(ServerPreConnectEvent event) {
         if (event.getPlayer() == null || !event.getResult().isAllowed()) {
             return;

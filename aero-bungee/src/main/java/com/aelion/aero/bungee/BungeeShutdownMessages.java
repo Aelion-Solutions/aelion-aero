@@ -60,7 +60,7 @@ final class BungeeShutdownMessages {
         if (legacy == null || legacy.isEmpty()) {
             return;
         }
-        BaseComponent component = TextComponent.fromLegacy(legacy);
+        BaseComponent component = BungeeBroadcastDispatcher.fromLegacyVisualOnly(legacy);
         for (ProxiedPlayer player : proxy.getPlayers()) {
             if (player != null) {
                 player.disconnect(component);

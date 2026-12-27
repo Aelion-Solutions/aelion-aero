@@ -233,6 +233,14 @@ public final class ControlBroadcastRequest {
             if (hasDisallowedControlChars(message, false) || hasDisallowedControlChars(subtitle, false)) {
                 return "title contains disallowed control characters";
             }
+            String complexityErr = BroadcastText.validateMiniMessageComplexity(message);
+            if (complexityErr != null) {
+                return complexityErr;
+            }
+            String subComplexityErr = BroadcastText.validateMiniMessageComplexity(subtitle);
+            if (subComplexityErr != null) {
+                return subComplexityErr;
+            }
         } else {
             if (Strings.isBlank(message)) {
                 return "message is required";
@@ -243,6 +251,10 @@ public final class ControlBroadcastRequest {
             }
             if (hasDisallowedControlChars(message, parsed == Type.CHAT)) {
                 return parsed.wire() + " message contains disallowed control characters";
+            }
+            String complexityErr = BroadcastText.validateMiniMessageComplexity(message);
+            if (complexityErr != null) {
+                return complexityErr;
             }
         }
         return null;

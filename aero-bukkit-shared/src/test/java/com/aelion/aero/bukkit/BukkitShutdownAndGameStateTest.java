@@ -153,7 +153,8 @@ class BukkitShutdownAndGameStateTest {
             ClassLoader untrusted = new ClassLoader(BukkitShutdownAndGameStateTest.class.getClassLoader()) {
                 @Override
                 protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-                    if (UntrustedGameStateCaller.class.getName().equals(name)) {
+                    if (UntrustedGameStateCaller.class.getName().equals(name)
+                            || UntrustedLifecycleCaller.class.getName().equals(name)) {
                         String res = name.replace('.', '/') + ".class";
                         try (InputStream in = getParent().getResourceAsStream(res)) {
                             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -184,6 +185,79 @@ class BukkitShutdownAndGameStateTest {
                     .newInstance(fleet, Boolean.FALSE);
             assertThrows(SecurityException.class, fourArgCall::run);
             assertThrows(SecurityException.class, threeArgCall::run);
+
+            // Registered public facade must NOT expose lifecycle methods (start/stop/lastError)
+            AeroFleetService facade = fleet.publicFacade();
+            assertFalse(facade instanceof BukkitFleetService,
+                    "Public ServicesManager facade must not expose BukkitFleetService concrete type");
+            for (java.lang.reflect.Method m : facade.getClass().getMethods()) {
+                assertFalse("start".equals(m.getName())
+                                || "stop".equals(m.getName())
+                                || "lastError".equals(m.getName())
+                                || "onPluginMessageReceived".equals(m.getName()),
+                        "Public AeroFleetService facade must not expose lifecycle method: " + m.getName());
+            }
+            // Package-private BukkitFleetService lifecycle methods must also reject untrusted callers
+            assertFalse(java.lang.reflect.Modifier.isPublic(BukkitFleetService.class.getModifiers()),
+                    "BukkitFleetService must be package-private");
+            Class<?> lifecycleCallerCls = untrusted.loadClass(UntrustedLifecycleCaller.class.getName());
+            Runnable stopCall = (Runnable) lifecycleCallerCls
+                    .getConstructor(Object.class, String.class)
+                    .newInstance(fleet, "stop");
+            Runnable startCall = (Runnable) lifecycleCallerCls
+                    .getConstructor(Object.class, String.class)
+                    .newInstance(fleet, "start");
+            Runnable errCall = (Runnable) lifecycleCallerCls
+                    .getConstructor(Object.class, String.class)
+                    .newInstance(fleet, "lastError");
+            assertThrows(SecurityException.class, stopCall::run);
+            assertThrows(SecurityException.class, startCall::run);
+            assertThrows(SecurityException.class, errCall::run);
+
+            // Facade still enforces ApiWhitelistGuard on AeroFleetService methods
+            Runnable facadeCall = (Runnable) callerCls
+                    .getConstructor(AeroFleetService.class, boolean.class)
+                    .newInstance(facade, Boolean.TRUE);
+            assertThrows(SecurityException.class, facadeCall::run);
+        }
+    }
+
+    @Test
+    void kickPlayerReasonSanitizesControlCharsAndBoundsLength() {
+        StringBuilder oversized = new StringBuilder();
+        for (int i = 0; i < 800; i++) {
+            oversized.append('A');
+        }
+        String sanitized = BukkitFleetService.sanitizeKickReason("Bad\u0000\u0007\nReason " + oversized);
+        assertFalse(sanitized.contains("\u0000"));
+        assertFalse(sanitized.contains("\u0007"));
+        assertFalse(sanitized.contains("\n"));
+        assertEquals(512, sanitized.length());
+    }
+
+    public static final class UntrustedLifecycleCaller implements Runnable {
+        private final Object fleet;
+        private final String methodName;
+
+        public UntrustedLifecycleCaller(Object fleet, String methodName) {
+            this.fleet = fleet;
+            this.methodName = methodName;
+        }
+
+        @Override
+        public void run() {
+            try {
+                java.lang.reflect.Method m = fleet.getClass().getDeclaredMethod(methodName);
+                m.setAccessible(true);
+                m.invoke(fleet);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                if (e.getCause() instanceof RuntimeException) {
+                    throw (RuntimeException) e.getCause();
+                }
+                throw new RuntimeException(e.getCause());
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
         }
     }
 

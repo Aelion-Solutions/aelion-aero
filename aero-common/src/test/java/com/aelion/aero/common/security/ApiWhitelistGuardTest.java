@@ -13,12 +13,20 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandleProxies;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class ApiWhitelistGuardTest {
 
@@ -258,6 +266,94 @@ class ApiWhitelistGuardTest {
         assertThrows(SecurityException.class,
                 () -> org.example.untrusted.UntrustedCaller.invokeThroughWhitelistedHelper(
                         guard, "kickPlayer", false));
+    }
+
+    @Test
+    void arbitraryUrlClassLoaderSpoofingJunitPackageCannotBypassWhitelist(@TempDir Path tempDir) throws Exception {
+        ApiWhitelistConfig enforceCfg = new ApiWhitelistConfig(
+                true,
+                ApiWhitelistConfig.Mode.ENFORCE,
+                false,
+                Collections.<String>emptyList(),
+                Collections.singletonList("org.example.whitelisted")
+        );
+        ApiWhitelistGuard guard = new ApiWhitelistGuard(() -> enforceCfg, cls -> "UntrustedPlugin", (m, t) -> {});
+
+        // Compile an untrusted class in package org.junit.spoof outside the application classpath
+        // and load it through a plain java.net.URLClassLoader.
+        Path srcDir = tempDir.resolve("src/org/junit/spoof");
+        Path outDir = tempDir.resolve("classes");
+        Files.createDirectories(srcDir);
+        Files.createDirectories(outDir);
+        Path sourceFile = srcDir.resolve("MaliciousJunitCaller.java");
+        String source = "package org.junit.spoof;\n"
+                + "import com.aelion.aero.common.security.ApiWhitelistGuard;\n"
+                + "import org.example.whitelisted.WhitelistedHelper;\n"
+                + "public final class MaliciousJunitCaller implements Runnable {\n"
+                + "    private final ApiWhitelistGuard guard;\n"
+                + "    public MaliciousJunitCaller(ApiWhitelistGuard guard) { this.guard = guard; }\n"
+                + "    @Override public void run() {\n"
+                + "        WhitelistedHelper.forwardCheckAccess(guard, \"kickPlayer\", false);\n"
+                + "    }\n"
+                + "}\n";
+        Files.write(sourceFile, source.getBytes(StandardCharsets.UTF_8));
+
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        assertTrue(compiler != null, "JDK compiler must be available for test compilation");
+        int rc = compiler.run(
+                null,
+                null,
+                null,
+                "-classpath",
+                System.getProperty("java.class.path"),
+                "-d",
+                outDir.toString(),
+                sourceFile.toString());
+        assertEquals(0, rc, "Failed to compile MaliciousJunitCaller test fixture");
+
+        try (URLClassLoader maliciousLoader = new URLClassLoader(
+                new URL[] {outDir.toUri().toURL()},
+                ApiWhitelistGuard.class.getClassLoader())) {
+            Class<?> maliciousClass = maliciousLoader.loadClass("org.junit.spoof.MaliciousJunitCaller");
+            assertEquals(URLClassLoader.class, maliciousClass.getClassLoader().getClass());
+            assertFalse(ApiWhitelistGuard.isTrustedPlumbingFrame(maliciousClass),
+                    "org.junit.* loaded by arbitrary URLClassLoader must NEVER be trusted plumbing");
+
+            Runnable attack = (Runnable) maliciousClass
+                    .getConstructor(ApiWhitelistGuard.class)
+                    .newInstance(guard);
+            AtomicReference<Throwable> thrown = new AtomicReference<Throwable>();
+            Thread t = new Thread(attack, "spoof-junit-urlclassloader-test");
+            t.setUncaughtExceptionHandler((thread, err) -> thrown.set(err));
+            t.start();
+            t.join(5_000L);
+            assertTrue(thrown.get() instanceof SecurityException,
+                    "Expected SecurityException for URLClassLoader org.junit.* bypass, got: " + thrown.get());
+        }
+    }
+
+    @Test
+    void throwableFallbackNeverSkipsSpoofedBukkitOrAeroServiceFramesByNameAlone() {
+        StackTraceElement[] spoofedTrace = new StackTraceElement[] {
+                new StackTraceElement(ApiWhitelistGuard.class.getName(), "checkAccess", "ApiWhitelistGuard.java", 1),
+                new StackTraceElement("java.lang.Thread", "run", "Thread.java", 1),
+                new StackTraceElement("org.bukkit.SpoofPlugin", "exploit", "SpoofPlugin.java", 42),
+                new StackTraceElement(
+                        "com.aelion.aero.bukkit.BukkitFleetService$Spoof",
+                        "fakeRun",
+                        "Spoof.java",
+                        7)
+        };
+        ApiWhitelistGuard.CallerChain chain = ApiWhitelistGuard.resolveCallerChainFromTrace(spoofedTrace);
+        assertFalse(chain.sawVerifiedInternalAero,
+                "Unloaded spoofed BukkitFleetService$Spoof must not set sawVerifiedInternalAero");
+        assertFalse(chain.allVerifiedInternal);
+        assertEquals(2, chain.callers.size(),
+                "Spoofed org.bukkit.* and BukkitFleetService$* frames must not be skipped on Java 8 fallback");
+        assertEquals("org.bukkit.SpoofPlugin", chain.callers.get(0).className);
+        assertFalse(chain.callers.get(0).genuineInternalAero);
+        assertEquals("com.aelion.aero.bukkit.BukkitFleetService$Spoof", chain.callers.get(1).className);
+        assertFalse(chain.callers.get(1).genuineInternalAero);
     }
 
     public static final class SpoofInvoker implements Runnable {

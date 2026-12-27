@@ -3,6 +3,7 @@ package com.aelion.aero.common.control;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -155,6 +156,17 @@ class ConnectionTacticsTest {
                         "maint-1", "dev", "balance", 0, 10, false, true, ProxyBackendRole.BACKEND)
         );
         assertNull(ConnectionTactics.pickInitialServer(onlyBackends, null, null, new Random(1)));
+    }
+
+    @Test
+    void roundRobinStateEvictsOldScopesAtConfiguredBound() {
+        ConnectionTactics.RoundRobinState rr = new ConnectionTactics.RoundRobinState();
+        for (int i = 0; i < 5_000; i++) {
+            int idx = rr.nextIndex("group-" + i, 3);
+            assertTrue(idx >= 0 && idx < 3);
+        }
+        assertTrue(rr.size() <= ConnectionTactics.RoundRobinState.DEFAULT_MAX_SCOPES,
+                "RoundRobinState must stay bounded, got size=" + rr.size());
     }
 
     private static ConnectionTactics.Candidate candidate(String name, int players) {

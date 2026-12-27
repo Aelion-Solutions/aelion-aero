@@ -113,7 +113,7 @@ final class ControlHttpServer {
         ControlHttpUtil.configureServerTimeouts();
 
         HttpServer created = HttpServer.create(address, 0);
-        ExecutorService pool = ControlHttpUtil.newControlExecutor();
+        ExecutorService pool = ControlHttpUtil.newControlExecutor(logger::warning);
         String expectedToken = control.token();
         int actualPort = created.getAddress().getPort();
 
@@ -240,6 +240,10 @@ final class ControlHttpServer {
     ) {
         target.createContext(exactPath, exchange -> {
             try {
+                if (ControlHttpUtil.isOverloadRejected()) {
+                    sendError(exchange, 503, "service unavailable");
+                    return;
+                }
                 if (!ControlHttpUtil.matchesExactPath(exchange.getRequestURI().getPath(), exactPath)) {
                     sendError(exchange, 404, "not found");
                     return;
@@ -421,7 +425,7 @@ final class ControlHttpServer {
         if (countdown <= 0 || initialCount == 0) {
             proxyDrainRemaining.set(0);
             for (ProxiedPlayer player : proxy.getPlayers()) {
-                player.disconnect(TextComponent.fromLegacy(kickMessage));
+                player.disconnect(BungeeBroadcastDispatcher.fromLegacyVisualOnly(kickMessage));
             }
             if (shutdownAfter) {
                 scheduleGracefulShutdown();
@@ -456,7 +460,7 @@ final class ControlHttpServer {
                     self.cancel();
                 }
                 for (ProxiedPlayer player : proxy.getPlayers()) {
-                    player.disconnect(TextComponent.fromLegacy(kickMessage));
+                    player.disconnect(BungeeBroadcastDispatcher.fromLegacyVisualOnly(kickMessage));
                 }
                 if (shutdownAfter) {
                     scheduleGracefulShutdown();
@@ -480,14 +484,14 @@ final class ControlHttpServer {
         String text = template.replace("{seconds}", String.valueOf(secondsLeft));
         Title title = showTitle
                 ? proxy.createTitle()
-                        .title(TextComponent.fromLegacy("§6Server Restarting"))
-                        .subTitle(TextComponent.fromLegacy("§eTransferring in §f" + secondsLeft + "s"))
+                        .title(BungeeBroadcastDispatcher.fromLegacyVisualOnly("§6Server Restarting"))
+                        .subTitle(BungeeBroadcastDispatcher.fromLegacyVisualOnly("§eTransferring in §f" + secondsLeft + "s"))
                         .fadeIn(5)
                         .stay(25)
                         .fadeOut(5)
                 : null;
         for (ProxiedPlayer player : players) {
-            player.sendMessage(TextComponent.fromLegacy(text));
+            player.sendMessage(BungeeBroadcastDispatcher.fromLegacyVisualOnly(text));
             if (title != null) {
                 title.send(player);
             }
@@ -717,7 +721,7 @@ final class ControlHttpServer {
         new Thread(() -> {
             String custom = BungeeShutdownMessages.formatProxyShutdownLegacy(plugin.aeroConfig());
             String stopMsg = (custom != null && !custom.isEmpty()) ? custom : "Server is shutting down.";
-            var reason = TextComponent.fromLegacy(stopMsg);
+            var reason = BungeeBroadcastDispatcher.fromLegacyVisualOnly(stopMsg);
             for (ProxiedPlayer player : proxy.getPlayers()) {
                 player.disconnect(reason);
             }
@@ -727,11 +731,11 @@ final class ControlHttpServer {
 
     private boolean authorize(HttpExchange exchange, String expectedToken, int listeningPort) throws IOException {
         Headers headers = exchange.getRequestHeaders();
-        if (ControlHttpUtil.hasOriginHeader(headers.getFirst("Origin"))) {
+        if (ControlHttpUtil.hasAnyOriginHeader(headers.get("Origin"))) {
             sendError(exchange, 403, "forbidden origin");
             return false;
         }
-        if (!ControlHttpUtil.isValidLoopbackHostHeader(headers.getFirst("Host"), listeningPort)) {
+        if (!ControlHttpUtil.isValidSingleLoopbackHostHeader(headers.get("Host"), listeningPort)) {
             sendError(exchange, 403, "invalid host header");
             return false;
         }

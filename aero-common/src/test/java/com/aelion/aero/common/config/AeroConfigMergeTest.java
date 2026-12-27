@@ -302,4 +302,32 @@ class AeroConfigMergeTest {
                 com.aelion.aero.common.control.ControlDrainRequest.MAX_COUNTDOWN_SECONDS,
                 drain.countdownSecondsOrDefault(10));
     }
+
+    @Test
+    void malformedYamlFailsClosedWithWhitelistEnabledAndNeverLeaksSecretSnippets() throws Exception {
+        Files.write(
+                temp.resolve("config.yml"),
+                ("token: SECRET_TOKEN_12345\n"
+                        + "api:\n"
+                        + "  whitelist: [unterminated\n").getBytes(StandardCharsets.UTF_8));
+        Files.write(
+                AeroIdentity.pathIn(temp),
+                ("{\"panelUrl\":\"https://panel.example\",\"serverId\":\"srv_1\",\"token\":\"ae-tok\"}\n")
+                        .getBytes(StandardCharsets.UTF_8));
+
+        Exception thrown = org.junit.jupiter.api.Assertions.assertThrows(
+                java.io.IOException.class,
+                () -> AeroConfigLoader.loadYaml(temp.resolve("config.yml")));
+        assertFalse(thrown.getMessage().contains("SECRET_TOKEN_12345"),
+                "YAML parse error must never leak raw config source snippets: " + thrown.getMessage());
+
+        AeroConfig fallback = AeroConfigLoader.loadFailClosedFallback(temp, null, false);
+        assertTrue(fallback.apiWhitelist().enabled(), "Startup parse failure must fail closed");
+        assertEquals(AeroConfig.ApiWhitelistConfig.Mode.ENFORCE, fallback.apiWhitelist().mode());
+        assertFalse(fallback.apiWhitelist().allowReadWithoutWhitelist());
+        assertTrue(fallback.apiWhitelist().allowedPlugins().isEmpty());
+        assertTrue(fallback.apiWhitelist().allowedPackages().isEmpty());
+        assertEquals("https://panel.example", fallback.panelUrl());
+        assertEquals("srv_1", fallback.serverId());
+    }
 }

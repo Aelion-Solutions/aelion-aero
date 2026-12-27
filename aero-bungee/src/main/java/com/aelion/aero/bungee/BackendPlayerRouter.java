@@ -64,7 +64,7 @@ final class BackendPlayerRouter implements Listener {
         this.logger = logger;
     }
 
-    @EventHandler(priority = EventPriority.HIGH)
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onLogin(LoginEvent event) {
         if (event.isCancelled()) {
             return;
@@ -72,7 +72,8 @@ final class BackendPlayerRouter implements Listener {
         if (registryService.isProxyDraining()) {
             event.setCancelled(true);
             String custom = BungeeShutdownMessages.formatProxyShutdownLegacy(currentConfig());
-            event.setCancelReason(TextComponent.fromLegacy(custom != null ? custom : DRAIN_DENY));
+            event.setCancelReason(BungeeBroadcastDispatcher.fromLegacyVisualOnly(
+                    custom != null ? custom : DRAIN_DENY));
         }
     }
 
@@ -111,7 +112,7 @@ final class BackendPlayerRouter implements Listener {
 
     /**
      * Runs at {@link EventPriority#LOW} (early) to mirror Velocity's {@code EARLY} routing order
-     * and enforces draining/maintenance gating on BOTH initial and mid-session switches.
+     * for initial server selection, and checks draining immediately for early rejection.
      */
     @EventHandler(priority = EventPriority.LOW)
     public void onServerConnect(ServerConnectEvent event) {
@@ -126,6 +127,23 @@ final class BackendPlayerRouter implements Listener {
                 logger.fine("No Aero try/lobby target for " + event.getPlayer().getName());
             }
         }
+        enforceBackendDrain(event);
+    }
+
+    /**
+     * Final enforcement gate at {@link EventPriority#HIGHEST} so {@code NORMAL}/{@code HIGH}
+     * routing, party, or forced-host plugins cannot redirect non-bypass players onto a draining
+     * or maintenance backend (or un-cancel an earlier drain rejection).
+     */
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onServerConnectEnforceDrain(ServerConnectEvent event) {
+        if (event.isCancelled()) {
+            return;
+        }
+        enforceBackendDrain(event);
+    }
+
+    private void enforceBackendDrain(ServerConnectEvent event) {
         ServerInfo resolvedTarget = event.getTarget();
         if (resolvedTarget == null || !registryService.isBackendDraining(resolvedTarget.getName())) {
             return;
@@ -143,7 +161,7 @@ final class BackendPlayerRouter implements Listener {
         }
         event.setCancelled(true);
         if (event.getPlayer() != null) {
-            event.getPlayer().sendMessage(TextComponent.fromLegacy(BACKEND_MAINTENANCE_DENY));
+            event.getPlayer().sendMessage(BungeeBroadcastDispatcher.fromLegacyVisualOnly(BACKEND_MAINTENANCE_DENY));
         }
     }
 
@@ -177,7 +195,7 @@ final class BackendPlayerRouter implements Listener {
                 String rescued = BungeeShutdownMessages.formatBackendRescuedChatLegacy(
                         cfg, kickedFromName, fallbackName, plainReason);
                 if (rescued != null && !rescued.isEmpty()) {
-                    event.getPlayer().sendMessage(TextComponent.fromLegacy(rescued));
+                    event.getPlayer().sendMessage(BungeeBroadcastDispatcher.fromLegacyVisualOnly(rescued));
                 }
                 return;
             }
@@ -188,7 +206,7 @@ final class BackendPlayerRouter implements Listener {
         if (ShutdownMessagePolicy.shouldReplaceReason(plainReason, msgCfg)) {
             String noLobby = BungeeShutdownMessages.formatBackendNoLobbyLegacy(cfg, kickedFromName, plainReason);
             if (noLobby != null && !noLobby.isEmpty()) {
-                event.setReason(TextComponent.fromLegacy(noLobby));
+                event.setReason(BungeeBroadcastDispatcher.fromLegacyVisualOnly(noLobby));
             }
         }
     }

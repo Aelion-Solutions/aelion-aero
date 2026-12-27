@@ -8,10 +8,15 @@ import com.aelion.aero.common.util.Strings;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Logger;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -27,6 +32,11 @@ public final class HttpPanelClient implements PanelClient {
     /** Maximum accepted Panel HTTP response body size (4 MiB). */
     public static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_ETAG_LENGTH = 256;
+
+    private static final Logger LOGGER = Logger.getLogger(HttpPanelClient.class.getName());
+    private static final Set<String> WARNED_CLEARTEXT_URLS =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private static final int MAX_WARNED_URLS = 64;
 
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
     private static final TypeReference<List<ServerInfoResponse>> SERVER_LIST_TYPE =
@@ -160,11 +170,46 @@ public final class HttpPanelClient implements PanelClient {
 
     private Request.Builder baseRequest(String path) {
         String base = trimTrailingSlash(config.panelUrl());
+        warnIfNonLoopbackCleartext(base);
         return new Request.Builder()
                 .url(base + path)
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer " + config.token())
                 .header("User-Agent", "AelionAero/" + AeroVersion.VERSION);
+    }
+
+    static boolean isNonLoopbackHttpUrl(String rawUrl) {
+        if (Strings.isBlank(rawUrl)) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(rawUrl.trim());
+            if (!"http".equalsIgnoreCase(uri.getScheme())) {
+                return false;
+            }
+            String host = uri.getHost();
+            if (host == null) {
+                return false;
+            }
+            String norm = host.toLowerCase(Locale.ROOT);
+            if (norm.startsWith("[") && norm.endsWith("]")) {
+                norm = norm.substring(1, norm.length() - 1);
+            }
+            return !("localhost".equals(norm) || "127.0.0.1".equals(norm) || "::1".equals(norm));
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private static void warnIfNonLoopbackCleartext(String baseUrl) {
+        if (!isNonLoopbackHttpUrl(baseUrl)) {
+            return;
+        }
+        if (WARNED_CLEARTEXT_URLS.size() < MAX_WARNED_URLS && WARNED_CLEARTEXT_URLS.add(baseUrl)) {
+            LOGGER.warning("SECURITY WARNING: panel-url '" + Strings.sanitizeForLog(baseUrl, 128)
+                    + "' uses cleartext HTTP over a non-loopback host; Bearer token is transmitted unencrypted. "
+                    + "Use https:// in production.");
+        }
     }
 
     private <T> T send(Request request, Class<T> type) {

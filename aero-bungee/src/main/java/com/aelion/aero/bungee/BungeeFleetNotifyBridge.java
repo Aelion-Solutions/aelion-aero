@@ -35,7 +35,7 @@ final class BungeeFleetNotifyBridge implements Listener {
         if (player == null) {
             return;
         }
-        player.sendMessage(TextComponent.fromLegacy(legacyLine == null ? "" : legacyLine));
+        player.sendMessage(BungeeBroadcastDispatcher.fromLegacyVisualOnly(legacyLine == null ? "" : legacyLine));
     }
 
     @EventHandler

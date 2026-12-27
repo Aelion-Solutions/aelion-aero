@@ -117,4 +117,39 @@ class ShutdownMessagesTest {
         assertTrue(sm.isMaintenanceDrainEnabled());
         assertEquals("<gold>Draining</gold>", sm.maintenanceDrain());
     }
+
+    @Test
+    void trailingBackslashBeforePlaceholderCannotUnescapeInjectedMiniMessageTags() {
+        String rendered = ShutdownMessageFormatter.formatMiniMessage(
+                "Err \\<reason>",
+                "s1",
+                "l1",
+                "<red><obfuscated>SPOOF",
+                "Net");
+        // Trailing '\' in template must be paired ('\\') before '\<red>', leaving 3 backslashes so
+        // Adventure parses '\\' as literal '\' followed by '\<' as literal '<'.
+        assertTrue(rendered.contains("Err \\\\\\<red>\\<obfuscated>SPOOF"),
+                "Expected paired backslash before escaped tag, got: " + rendered);
+    }
+
+    @Test
+    void oversizedKickReasonAndRepeatedPlaceholdersStayStrictlyBounded() {
+        StringBuilder hugeReason = new StringBuilder(50_000);
+        for (int i = 0; i < 50_000; i++) {
+            hugeReason.append('<');
+        }
+        String template = "<reason> <reason> <reason> <reason> <reason> "
+                + "<reason> <reason> <reason> <reason> <reason>";
+
+        String mini = ShutdownMessageFormatter.formatMiniMessage(
+                template, "srv-1", "lobby-1", hugeReason.toString(), "Aelion Cloud");
+        assertTrue(mini.length() <= ShutdownMessageFormatter.MAX_RENDERED_LENGTH,
+                "MiniMessage output exceeded MAX_RENDERED_LENGTH: " + mini.length());
+
+        String legacy = ShutdownMessageFormatter.formatLegacy(
+                template, "srv-1", "lobby-1", hugeReason.toString(), "Aelion Cloud", true);
+        assertTrue(legacy.length() <= ShutdownMessageFormatter.MAX_RENDERED_LENGTH,
+                "Legacy output exceeded MAX_RENDERED_LENGTH: " + legacy.length());
+        assertFalse(legacy.endsWith("§"), "Truncated legacy output must not end with dangling §");
+    }
 }

@@ -189,4 +189,41 @@ class ControlBroadcastTest {
         targeted.setTargetPlayers(tooManyTargets);
         assertNotNull(targeted.validate());
     }
+
+    @Test
+    void nestedDisallowedTagsCannotReassembleAndExcessiveNestingIsRejectedAndCapped() {
+        // Single-pass tag reassembly bypasses (2-level and 3-level nested disallowed tags)
+        String reassembled2 = BroadcastText.toSafeMiniMessage(
+                "<cl<hover>ick:run_command:/op evil>Click</cl<hover>ick>");
+        assertFalse(reassembled2.toLowerCase(java.util.Locale.ROOT).contains("<click"));
+        assertFalse(reassembled2.toLowerCase(java.util.Locale.ROOT).contains("</click"));
+        assertEquals("Click", reassembled2);
+
+        String reassembled3 = BroadcastText.toSafeMiniMessage(
+                "<cl<ho<font>ver>ick:open_url:https://evil.test>Link</cl<ho<font>ver>ick>");
+        assertFalse(reassembled3.toLowerCase(java.util.Locale.ROOT).contains("<click"));
+        assertFalse(reassembled3.toLowerCase(java.util.Locale.ROOT).contains("</click"));
+        assertEquals("Link", reassembled3);
+
+        // Deeply nested visual tags (> MAX_MINIMESSAGE_NESTING) must be rejected by validate()
+        // and safely capped/flattened by toSafeMiniMessage().
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            deep.append("<gradient:red:blue>");
+        }
+        deep.append("Hi");
+        for (int i = 0; i < 40; i++) {
+            deep.append("</gradient>");
+        }
+        assertNotNull(ControlBroadcastRequest.chat(deep.toString()).validate(),
+                "Deeply nested MiniMessage broadcast must be rejected by validate()");
+
+        long startNs = System.nanoTime();
+        String capped = BroadcastText.toSafeMiniMessage(deep.toString());
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        assertTrue(elapsedMs < 500L, "Complexity capping must finish quickly");
+        assertTrue(capped.contains("Hi"));
+        assertNull(BroadcastText.validateMiniMessageComplexity(capped),
+                "Capped MiniMessage output must satisfy complexity limits");
+    }
 }

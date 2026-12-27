@@ -159,6 +159,22 @@ class AeroCommandServiceTest {
     }
 
     @Test
+    void commandMessagesSanitizePanelMetadataAndReloadErrors() throws Exception {
+        com.aelion.aero.common.api.ServerInfoResponse evil = com.aelion.aero.common.json.AeroJson.mapper()
+                .readValue(
+                        "{\"id\":\"srv_1\\nFAKE\",\"name\":\"§kSpoof\\nLine\",\"status\":\"§cRUNNING\",\"software\":\"paper\"}",
+                        com.aelion.aero.common.api.ServerInfoResponse.class);
+        List<String> lines = AeroCommandMessages.formatServerList(Collections.singletonList(evil), false);
+        assertFalse(lines.get(0).contains("§k"));
+        assertFalse(lines.get(0).contains("\n"));
+        assertTrue(lines.get(0).contains("Spoof"));
+
+        String reloadErr = AeroCommandMessages.reloadFailed("§kInvalid\nYAML");
+        assertFalse(reloadErr.contains("§k"));
+        assertFalse(reloadErr.contains("\n"));
+    }
+
+    @Test
     void notifyRejectedOnBackend() {
         RecordingPlatform platform = new RecordingPlatform(false);
         platform.supportsNotify = true;

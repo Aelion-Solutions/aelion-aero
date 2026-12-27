@@ -134,6 +134,28 @@ class BukkitControlBroadcastTest {
                             + "Connection: close\r\n\r\n");
             assertEquals(403, badHostStatus);
 
+            // 8b. Multi-header Origin (blank first + attacker second) -> 403 Forbidden
+            int dupOriginStatus = rawHttpStatus(
+                    port,
+                    "GET " + ControlApi.PLAYERS_PATH + " HTTP/1.1\r\n"
+                            + "Host: 127.0.0.1:" + port + "\r\n"
+                            + "Origin: \r\n"
+                            + "Origin: https://evil.example\r\n"
+                            + ControlApi.TOKEN_HEADER + ": secret-token\r\n"
+                            + "Connection: close\r\n\r\n");
+            assertEquals(403, dupOriginStatus);
+
+            // 8c. Duplicate Host headers -> rejected (400 by JDK HTTP parser or 403 by authorize())
+            int dupHostStatus = rawHttpStatus(
+                    port,
+                    "GET " + ControlApi.PLAYERS_PATH + " HTTP/1.1\r\n"
+                            + "Host: 127.0.0.1:" + port + "\r\n"
+                            + "Host: evil.example\r\n"
+                            + ControlApi.TOKEN_HEADER + ": secret-token\r\n"
+                            + "Connection: close\r\n\r\n");
+            assertTrue(dupHostStatus == 400 || dupHostStatus == 403,
+                    "Duplicate Host headers must be rejected with 400 or 403, got: " + dupHostStatus);
+
             // 9. Non-exact subpath on prefix context -> 404 Not Found
             HttpResult subpath = request("GET", base + ControlApi.HEALTH_PATH + "/extra", "secret-token", null);
             assertEquals(404, subpath.status);

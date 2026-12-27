@@ -13,6 +13,12 @@ import java.util.Set;
  */
 public final class BroadcastText {
 
+    /** Maximum MiniMessage tag tokens accepted before complexity capping/rejection. */
+    public static final int MAX_MINIMESSAGE_TAGS = 64;
+    /** Maximum MiniMessage tag nesting depth accepted before complexity capping/rejection. */
+    public static final int MAX_MINIMESSAGE_NESTING = 16;
+    private static final int MAX_STRIP_PASSES = 16;
+
     private static final Map<String, String> TAG_TO_LEGACY = new HashMap<String, String>();
     private static final Set<String> DISALLOWED_MINI_TAGS = new HashSet<String>(Arrays.asList(
             "click",
@@ -75,16 +81,18 @@ public final class BroadcastText {
     }
 
     /**
-     * Converts legacy codes to MiniMessage AND strips interactive / unsafe MiniMessage tags
-     * ({@code <click>}, {@code <hover>}, {@code <insertion>}, {@code <selector>}, {@code <nbt>},
-     * {@code <score>}, {@code <font>}, {@code <keybind>}, {@code <translatable>}) and C0 control
-     * characters so broadcast messages cannot inject commands, phishing URLs, or selectors.
+     * Converts legacy codes to MiniMessage, iteratively strips interactive / unsafe MiniMessage
+     * tags ({@code <click>}, {@code <hover>}, {@code <insertion>}, {@code <selector>},
+     * {@code <nbt>}, {@code <score>}, {@code <font>}, {@code <keybind>}, {@code <translatable>})
+     * and C0 control characters, and caps MiniMessage tag count and nesting depth so broadcast
+     * messages cannot inject commands, phishing URLs, selectors, or parser DoS payloads.
      */
     public static String toSafeMiniMessage(String input) {
         if (input == null || input.isEmpty()) {
             return "";
         }
-        return stripUnsafeMiniMessageTags(toMiniMessage(input));
+        String stripped = stripUnsafeMiniMessageTags(toMiniMessage(input));
+        return capMiniMessageComplexity(stripped, MAX_MINIMESSAGE_TAGS, MAX_MINIMESSAGE_NESTING);
     }
 
     /**
@@ -111,13 +119,71 @@ public final class BroadcastText {
     }
 
     /**
-     * Strips disallowed interactive/dangerous MiniMessage tags while preserving visual formatting
-     * tags (colors, decorations, gradients, rainbow, reset, newline) and inner text.
+     * Validates that {@code input} does not exceed MiniMessage tag count ({@value #MAX_MINIMESSAGE_TAGS})
+     * or nesting depth ({@value #MAX_MINIMESSAGE_NESTING}). Returns {@code null} when within limits,
+     * otherwise a human-readable validation error.
+     */
+    public static String validateMiniMessageComplexity(String input) {
+        if (input == null || input.isEmpty()) {
+            return null;
+        }
+        String stripped = stripUnsafeMiniMessageTags(toMiniMessage(input));
+        int len = stripped.length();
+        int totalTags = 0;
+        int depth = 0;
+        int trailingBackslashes = 0;
+        for (int i = 0; i < len; i++) {
+            char c = stripped.charAt(i);
+            if (c == '\\') {
+                trailingBackslashes++;
+                continue;
+            }
+            boolean escaped = (trailingBackslashes & 1) != 0;
+            trailingBackslashes = 0;
+            if (c == '<' && !escaped) {
+                int close = findTagClose(stripped, i + 1);
+                if (close > i + 1) {
+                    String inner = stripped.substring(i + 1, close).trim();
+                    if (looksLikeMiniTag(inner)) {
+                        totalTags++;
+                        if (totalTags > MAX_MINIMESSAGE_TAGS) {
+                            return "message exceeds maximum MiniMessage tag count (" + MAX_MINIMESSAGE_TAGS + ")";
+                        }
+                        depth = nextNestingDepth(depth, inner);
+                        if (depth > MAX_MINIMESSAGE_NESTING) {
+                            return "message exceeds maximum MiniMessage nesting depth ("
+                                    + MAX_MINIMESSAGE_NESTING + ")";
+                        }
+                        i = close;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Strips disallowed interactive/dangerous MiniMessage tags iteratively to a fixed point so
+     * nested disallowed tags (e.g. {@code <cl<hover>ick:...>}) cannot reassemble an outer
+     * disallowed tag. Fails safe by escaping all remaining tags if convergence is not reached
+     * within {@value #MAX_STRIP_PASSES} passes.
      */
     public static String stripUnsafeMiniMessageTags(String input) {
         if (input == null || input.isEmpty()) {
             return "";
         }
+        String current = input;
+        for (int pass = 0; pass < MAX_STRIP_PASSES; pass++) {
+            String next = stripUnsafeMiniMessageTagsOnce(current);
+            if (next.equals(current)) {
+                return next;
+            }
+            current = next;
+        }
+        return escapeMiniMessageTags(current);
+    }
+
+    private static String stripUnsafeMiniMessageTagsOnce(String input) {
         StringBuilder out = new StringBuilder(input.length());
         int len = input.length();
         for (int i = 0; i < len; i++) {
@@ -141,6 +207,82 @@ public final class BroadcastText {
             out.append(c);
         }
         return out.toString();
+    }
+
+    /**
+     * Strips MiniMessage tags that exceed {@code maxTags} or {@code maxDepth} while keeping
+     * literal text intact, preventing deeply nested MiniMessage parser exhaustion.
+     */
+    static String capMiniMessageComplexity(String input, int maxTags, int maxDepth) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
+        int tagLimit = Math.max(0, maxTags);
+        int depthLimit = Math.max(0, maxDepth);
+        StringBuilder out = new StringBuilder(input.length());
+        int len = input.length();
+        int totalTags = 0;
+        int depth = 0;
+        int trailingBackslashes = 0;
+        for (int i = 0; i < len; i++) {
+            char c = input.charAt(i);
+            if (c == '\\') {
+                trailingBackslashes++;
+                out.append(c);
+                continue;
+            }
+            boolean escaped = (trailingBackslashes & 1) != 0;
+            trailingBackslashes = 0;
+            if (c == '<' && !escaped) {
+                int close = findTagClose(input, i + 1);
+                if (close > i + 1) {
+                    String inner = input.substring(i + 1, close).trim();
+                    if (looksLikeMiniTag(inner)) {
+                        boolean isClose = inner.charAt(0) == '/';
+                        int nextDepth = nextNestingDepth(depth, inner);
+                        if (isClose) {
+                            if (depth > 0 && totalTags < tagLimit) {
+                                totalTags++;
+                                depth = nextDepth;
+                                out.append(input, i, close + 1);
+                            }
+                            i = close;
+                            continue;
+                        }
+                        if (totalTags < tagLimit && nextDepth <= depthLimit) {
+                            totalTags++;
+                            depth = nextDepth;
+                            out.append(input, i, close + 1);
+                        }
+                        i = close;
+                        continue;
+                    }
+                }
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    private static int nextNestingDepth(int currentDepth, String inner) {
+        if (inner == null || inner.isEmpty()) {
+            return currentDepth;
+        }
+        char first = inner.charAt(0);
+        if (first == '/') {
+            return Math.max(0, currentDepth - 1);
+        }
+        String lower = inner.toLowerCase(Locale.ROOT);
+        if ("reset".equals(lower)) {
+            return 0;
+        }
+        if ("newline".equals(lower) || "br".equals(lower) || first == '!') {
+            return currentDepth;
+        }
+        if (inner.endsWith("/")) {
+            return currentDepth;
+        }
+        return currentDepth + 1;
     }
 
     private static int findTagClose(String input, int start) {

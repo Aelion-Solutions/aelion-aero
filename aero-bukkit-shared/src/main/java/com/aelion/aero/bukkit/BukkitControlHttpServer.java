@@ -192,7 +192,7 @@ final class BukkitControlHttpServer {
         ControlHttpUtil.configureServerTimeouts();
 
         HttpServer created = HttpServer.create(address, 0);
-        ExecutorService pool = ControlHttpUtil.newControlExecutor();
+        ExecutorService pool = ControlHttpUtil.newControlExecutor(logger::warning);
         final String expectedToken = control.token();
         final int actualPort = created.getAddress().getPort();
 
@@ -284,6 +284,10 @@ final class BukkitControlHttpServer {
     ) {
         target.createContext(exactPath, exchange -> {
             try {
+                if (ControlHttpUtil.isOverloadRejected()) {
+                    sendError(exchange, 503, "service unavailable");
+                    return;
+                }
                 if (!ControlHttpUtil.matchesExactPath(exchange.getRequestURI().getPath(), exactPath)) {
                     sendError(exchange, 404, "not found");
                     return;
@@ -634,11 +638,11 @@ final class BukkitControlHttpServer {
 
     private boolean authorize(HttpExchange exchange, String expectedToken, int listeningPort) throws IOException {
         Headers headers = exchange.getRequestHeaders();
-        if (ControlHttpUtil.hasOriginHeader(headers.getFirst("Origin"))) {
+        if (ControlHttpUtil.hasAnyOriginHeader(headers.get("Origin"))) {
             sendError(exchange, 403, "forbidden origin");
             return false;
         }
-        if (!ControlHttpUtil.isValidLoopbackHostHeader(headers.getFirst("Host"), listeningPort)) {
+        if (!ControlHttpUtil.isValidSingleLoopbackHostHeader(headers.get("Host"), listeningPort)) {
             sendError(exchange, 403, "invalid host header");
             return false;
         }

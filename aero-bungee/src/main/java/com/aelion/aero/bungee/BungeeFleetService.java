@@ -196,7 +196,8 @@ final class BungeeFleetService implements AeroFleetService {
         String reason = Strings.isBlank(message)
                 ? "Kicked by Aelion Aero."
                 : Strings.sanitizeMessage(message, 512, false);
-        player.disconnect(TextComponent.fromLegacy(Strings.isBlank(reason) ? "Kicked by Aelion Aero." : reason));
+        player.disconnect(BungeeBroadcastDispatcher.fromLegacyVisualOnly(
+                Strings.isBlank(reason) ? "Kicked by Aelion Aero." : reason));
         return true;
     }
 

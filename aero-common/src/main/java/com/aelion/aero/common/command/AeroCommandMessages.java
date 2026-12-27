@@ -324,7 +324,7 @@ public final class AeroCommandMessages {
     }
 
     public static String reloadFailed(String detail) {
-        return AeroCommandStyle.error("Reload failed: " + nullToMessage(detail));
+        return AeroCommandStyle.error("Reload failed: " + sanitizeChatDetail(detail, 160));
     }
 
     public static String panelNotConfigured() {
@@ -334,15 +334,16 @@ public final class AeroCommandMessages {
 
     public static String pingOk(boolean ok, String version) {
         StringBuilder sb = new StringBuilder("Panel health ok=").append(ok);
-        if (Strings.isNotBlank(version)) {
-            sb.append(" version=").append(version);
+        String safeVersion = Strings.sanitizePlainChat(version, 64);
+        if (Strings.isNotBlank(safeVersion)) {
+            sb.append(" version=").append(safeVersion);
         }
         return AeroCommandStyle.success(sb.toString());
     }
 
     public static String pingReachable(String name, String status) {
         return AeroCommandStyle.success(
-                "Panel reachable. server=" + nullToDash(name) + " status=" + nullToDash(status));
+                "Panel reachable. server=" + safeField(name) + " status=" + safeField(status));
     }
 
     public static String pingHttpError(int statusCode, String bodySummary) {
@@ -351,7 +352,7 @@ public final class AeroCommandMessages {
     }
 
     public static String pingFailed(String detail) {
-        return AeroCommandStyle.error("Panel ping failed: " + nullToMessage(detail));
+        return AeroCommandStyle.error("Panel ping failed: " + sanitizeChatDetail(detail, 160));
     }
 
     public static String createUsageServer() {
@@ -362,7 +363,8 @@ public final class AeroCommandMessages {
     }
 
     public static String createServerOk(String id, String name, String status) {
-        return AeroCommandStyle.success("Created server §f" + name + "§a (" + id + ") status=" + status);
+        return AeroCommandStyle.success(
+                "Created server §f" + safeField(name) + "§a (" + safeField(id) + ") status=" + safeField(status));
     }
 
     public static String serversUsage(boolean proxy) {
@@ -414,13 +416,13 @@ public final class AeroCommandMessages {
             return lines;
         }
         for (com.aelion.aero.common.api.ServerInfoResponse server : servers) {
-            String name = nullToDash(server.getName());
-            String id = nullToDash(server.getId());
+            String name = safeField(server.getName());
+            String id = safeField(server.getId());
             if (namesOnly) {
                 lines.add(AeroCommandStyle.info(name + " §8|§7 " + id));
             } else {
-                String status = nullToDash(server.getLiveStatus() != null ? server.getLiveStatus() : server.getStatus());
-                String software = nullToDash(server.getSoftware());
+                String status = safeField(server.getLiveStatus() != null ? server.getLiveStatus() : server.getStatus());
+                String software = safeField(server.getSoftware());
                 lines.add(AeroCommandStyle.info(
                         name + " §8|§7 " + status + " §8|§7 " + software + " §8|§7 " + id));
             }
@@ -439,14 +441,24 @@ public final class AeroCommandMessages {
         for (BackendEntry entry : backends) {
             String role = entry.getRole() == null ? "backend" : entry.getRole().wire();
             lines.add(AeroCommandStyle.info(
-                    nullToDash(entry.getName())
+                    safeField(entry.getName())
                             + " §8|§7 "
-                            + nullToDash(entry.getAddress())
+                            + safeField(entry.getAddress())
                             + " §8|§7 "
                             + role));
         }
         lines.add(AeroCommandStyle.info("Showing " + backends.size() + " backend(s)"));
         return lines;
+    }
+
+    private static String safeField(String value) {
+        String clean = Strings.sanitizePlainChat(value, 64);
+        return Strings.isBlank(clean) ? "-" : clean;
+    }
+
+    private static String sanitizeChatDetail(String value, int maxLen) {
+        String clean = Strings.sanitizePlainChat(value, maxLen);
+        return Strings.isBlank(clean) ? "unknown error" : clean;
     }
 
     private static String nullToDash(String value) {

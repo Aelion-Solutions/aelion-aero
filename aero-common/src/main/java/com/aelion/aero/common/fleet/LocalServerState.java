@@ -213,8 +213,20 @@ public final class LocalServerState {
         int len = raw.length();
         for (int i = 0; i < len && sb.length() < maxLength; i++) {
             char c = raw.charAt(i);
-            if (c == '§' && i + 1 < len) {
-                i++;
+            if (c == '§') {
+                // Strip any consecutive '§' prefixes (including trailing stray '§') and the
+                // single formatting code character following them.
+                while (i + 1 < len && raw.charAt(i + 1) == '§') {
+                    i++;
+                }
+                if (i + 1 < len) {
+                    i++;
+                }
+                continue;
+            }
+            if (c == '<' || c == '>') {
+                // Strip MiniMessage tag delimiters so metadata cannot smuggle formatting tags
+                // into downstream signs/NPCs/scoreboards.
                 continue;
             }
             if (c < 0x20 || c == 0x7F) {

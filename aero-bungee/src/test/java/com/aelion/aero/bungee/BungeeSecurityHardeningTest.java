@@ -55,6 +55,59 @@ class BungeeSecurityHardeningTest {
     }
 
     @Test
+    void bungeeDrainEnforcementRunsAtHighestPriorityAndBlocksNormalPluginOverrides() throws Exception {
+        net.md_5.bungee.event.EventHandler loginHandler = BackendPlayerRouter.class
+                .getDeclaredMethod("onLogin", net.md_5.bungee.api.event.LoginEvent.class)
+                .getAnnotation(net.md_5.bungee.event.EventHandler.class);
+        net.md_5.bungee.event.EventHandler enforceHandler = BackendPlayerRouter.class
+                .getDeclaredMethod("onServerConnectEnforceDrain", ServerConnectEvent.class)
+                .getAnnotation(net.md_5.bungee.event.EventHandler.class);
+        assertTrue(loginHandler.priority() == net.md_5.bungee.event.EventPriority.HIGHEST,
+                "onLogin must run at EventPriority.HIGHEST");
+        assertTrue(enforceHandler.priority() == net.md_5.bungee.event.EventPriority.HIGHEST,
+                "onServerConnectEnforceDrain must run at EventPriority.HIGHEST");
+
+        BackendRegistryService registry = new BackendRegistryService(null, Logger.getLogger("test"));
+        registry.setBackendDraining("game-1", true);
+        BackendPlayerRouter router = new BackendPlayerRouter(
+                registry, null, null, Logger.getLogger("test"));
+
+        ServerInfo lobby = stubServerInfo("lobby-1");
+        ServerInfo drainingGame = stubServerInfo("game-1");
+        ProxiedPlayer regular = stubPlayer("Steve", false);
+
+        // Simulate LOW routing to healthy lobby -> NORMAL plugin redirecting to draining game-1
+        ServerConnectEvent event = new ServerConnectEvent(regular, lobby, ServerConnectEvent.Reason.COMMAND);
+        router.onServerConnect(event);
+        assertFalse(event.isCancelled());
+        event.setTarget(drainingGame);
+
+        // Aero HIGHEST enforcement blocks the NORMAL-plugin redirect
+        router.onServerConnectEnforceDrain(event);
+        assertTrue(event.isCancelled(),
+                "HIGHEST-priority enforcement must block NORMAL-plugin redirect to draining backend");
+    }
+
+    @Test
+    void fromLegacyVisualOnlyStripsAutoLinkifiedOpenUrlEvents() {
+        net.md_5.bungee.api.chat.BaseComponent comp =
+                BungeeBroadcastDispatcher.fromLegacyVisualOnly("§eVisit https://phish.example now!");
+        assertNoInteractiveBungeeEvents(comp);
+        assertTrue(comp.toPlainText().contains("https://phish.example"));
+    }
+
+    private static void assertNoInteractiveBungeeEvents(net.md_5.bungee.api.chat.BaseComponent comp) {
+        assertTrue(comp.getClickEvent() == null, "Auto-linkified ClickEvent must be stripped");
+        assertTrue(comp.getHoverEvent() == null, "HoverEvent must be stripped");
+        assertTrue(comp.getInsertion() == null, "Insertion must be stripped");
+        if (comp.getExtra() != null) {
+            for (net.md_5.bungee.api.chat.BaseComponent child : comp.getExtra()) {
+                assertNoInteractiveBungeeEvents(child);
+            }
+        }
+    }
+
+    @Test
     void bungeeFleetServiceEnforcesWhitelistGuard() throws Exception {
         AeroConfig enforceCfg = new AeroConfig(
                 "https://panel.example",

@@ -151,37 +151,86 @@ final class BukkitBroadcastDispatcher {
     }
 
     /**
-     * Dispatch a validated broadcast request, marshaling onto the primary thread when called off-thread.
+     * Dispatch a validated broadcast request. MiniMessage/legacy parsing runs on the calling
+     * (control worker) thread BEFORE marshaling lightweight player delivery onto the Bukkit
+     * primary thread so untrusted markup never stalls the tick loop.
      */
     ControlBroadcastResponse dispatch(final ControlBroadcastRequest request)
             throws TimeoutException, InterruptedException, Exception {
+        final PreparedBroadcast prepared = prepare(request);
         if (Bukkit.isPrimaryThread()) {
-            return dispatchOnMainThread(request);
+            return dispatchPreparedOnMainThread(prepared);
         }
         if (!plugin.isEnabled()) {
             throw new IllegalStateException("plugin disabled");
         }
         return Bukkit.getScheduler()
-                .callSyncMethod(plugin, () -> dispatchOnMainThread(request))
+                .callSyncMethod(plugin, () -> dispatchPreparedOnMainThread(prepared))
                 .get(SYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
     ControlBroadcastResponse dispatchOnMainThread(ControlBroadcastRequest request) {
+        return dispatchPreparedOnMainThread(prepare(request));
+    }
+
+    static PreparedBroadcast prepare(ControlBroadcastRequest request) {
         ControlBroadcastRequest.Type type = request.resolvedType();
         if (type == null) {
             type = ControlBroadcastRequest.Type.CHAT;
         }
         Set<String> targets = request.normalizedTargets();
-        boolean targeted = !targets.isEmpty();
-        Collection<? extends Player> online = Bukkit.getOnlinePlayers();
+        String legacyMessage = BroadcastText.toLegacySection(request.getMessage(), SUPPORTS_LEGACY_HEX);
+        String legacySubtitle = type == ControlBroadcastRequest.Type.TITLE
+                ? BroadcastText.toLegacySection(request.getSubtitle(), SUPPORTS_LEGACY_HEX)
+                : "";
+        int fadeInTicks = BroadcastText.msToTicks(request.effectiveFadeInMs());
+        int stayTicks = BroadcastText.msToTicks(request.effectiveStayMs());
+        int fadeOutTicks = BroadcastText.msToTicks(request.effectiveFadeOutMs());
 
-        int delivered = 0;
+        Object msgComp = null;
+        Object titleObj = null;
         if (MINI_MESSAGE != null && MINI_DESERIALIZE != null) {
-            delivered = dispatchAdventure(type, request, targets, online);
-        } else {
-            delivered = dispatchLegacy(type, request, targets, online);
+            try {
+                msgComp = MINI_DESERIALIZE.invoke(
+                        MINI_MESSAGE, BroadcastText.toSafeMiniMessage(request.getMessage()));
+                if (type == ControlBroadcastRequest.Type.TITLE
+                        && TITLE_CREATE != null && TITLE_TIMES != null && PLAYER_SHOW_TITLE != null) {
+                    Object subComp = MINI_DESERIALIZE.invoke(
+                            MINI_MESSAGE, BroadcastText.toSafeMiniMessage(request.getSubtitle()));
+                    Object times = TITLE_TIMES.invoke(
+                            null,
+                            Duration.ofMillis(request.effectiveFadeInMs()),
+                            Duration.ofMillis(request.effectiveStayMs()),
+                            Duration.ofMillis(request.effectiveFadeOutMs()));
+                    titleObj = TITLE_CREATE.invoke(null, msgComp, subComp, times);
+                }
+            } catch (Throwable ignored) {
+                msgComp = null;
+                titleObj = null;
+            }
         }
-        return ControlBroadcastResponse.ok(delivered, type, targeted);
+        return new PreparedBroadcast(
+                type,
+                targets,
+                msgComp,
+                titleObj,
+                legacyMessage,
+                legacySubtitle,
+                fadeInTicks,
+                stayTicks,
+                fadeOutTicks);
+    }
+
+    private static ControlBroadcastResponse dispatchPreparedOnMainThread(PreparedBroadcast prepared) {
+        boolean targeted = !prepared.targets.isEmpty();
+        Collection<? extends Player> online = Bukkit.getOnlinePlayers();
+        int delivered;
+        if (prepared.msgComp != null) {
+            delivered = dispatchAdventure(prepared, online);
+        } else {
+            delivered = dispatchLegacy(prepared, online);
+        }
+        return ControlBroadcastResponse.ok(delivered, prepared.type, targeted);
     }
 
     /**
@@ -220,59 +269,40 @@ final class BukkitBroadcastDispatcher {
     }
 
     private static int dispatchAdventure(
-            ControlBroadcastRequest.Type type,
-            ControlBroadcastRequest request,
-            Set<String> targets,
+            PreparedBroadcast prepared,
             Collection<? extends Player> online
     ) {
         try {
-            Object msgComp = MINI_DESERIALIZE.invoke(
-                    MINI_MESSAGE, BroadcastText.toSafeMiniMessage(request.getMessage()));
-            Object titleObj = null;
-            if (type == ControlBroadcastRequest.Type.TITLE
-                    && TITLE_CREATE != null && TITLE_TIMES != null && PLAYER_SHOW_TITLE != null) {
-                Object subComp = MINI_DESERIALIZE.invoke(
-                        MINI_MESSAGE, BroadcastText.toSafeMiniMessage(request.getSubtitle()));
-                Object times = TITLE_TIMES.invoke(
-                        null,
-                        Duration.ofMillis(request.effectiveFadeInMs()),
-                        Duration.ofMillis(request.effectiveStayMs()),
-                        Duration.ofMillis(request.effectiveFadeOutMs()));
-                titleObj = TITLE_CREATE.invoke(null, msgComp, subComp, times);
-            }
-
             int delivered = 0;
             for (Player player : online) {
                 if (player == null || !player.isOnline()) {
                     continue;
                 }
-                if (!ControlBroadcastRequest.matchesTarget(targets, player.getUniqueId(), player.getName())) {
+                if (!ControlBroadcastRequest.matchesTarget(prepared.targets, player.getUniqueId(), player.getName())) {
                     continue;
                 }
-                if (type == ControlBroadcastRequest.Type.CHAT && PLAYER_SEND_COMPONENT != null) {
-                    PLAYER_SEND_COMPONENT.invoke(player, msgComp);
+                if (prepared.type == ControlBroadcastRequest.Type.CHAT && PLAYER_SEND_COMPONENT != null) {
+                    PLAYER_SEND_COMPONENT.invoke(player, prepared.msgComp);
                     delivered++;
-                } else if (type == ControlBroadcastRequest.Type.ACTIONBAR && PLAYER_SEND_ACTIONBAR != null) {
-                    PLAYER_SEND_ACTIONBAR.invoke(player, msgComp);
+                } else if (prepared.type == ControlBroadcastRequest.Type.ACTIONBAR && PLAYER_SEND_ACTIONBAR != null) {
+                    PLAYER_SEND_ACTIONBAR.invoke(player, prepared.msgComp);
                     delivered++;
-                } else if (type == ControlBroadcastRequest.Type.TITLE && titleObj != null) {
-                    PLAYER_SHOW_TITLE.invoke(player, titleObj);
+                } else if (prepared.type == ControlBroadcastRequest.Type.TITLE && prepared.titleObj != null) {
+                    PLAYER_SHOW_TITLE.invoke(player, prepared.titleObj);
                     delivered++;
                 } else {
-                    sendLegacySingle(type, request, player);
+                    sendLegacySingle(prepared, player);
                     delivered++;
                 }
             }
             return delivered;
         } catch (Throwable ignored) {
-            return dispatchLegacy(type, request, targets, online);
+            return dispatchLegacy(prepared, online);
         }
     }
 
     private static int dispatchLegacy(
-            ControlBroadcastRequest.Type type,
-            ControlBroadcastRequest request,
-            Set<String> targets,
+            PreparedBroadcast prepared,
             Collection<? extends Player> online
     ) {
         int delivered = 0;
@@ -280,47 +310,75 @@ final class BukkitBroadcastDispatcher {
             if (player == null || !player.isOnline()) {
                 continue;
             }
-            if (!ControlBroadcastRequest.matchesTarget(targets, player.getUniqueId(), player.getName())) {
+            if (!ControlBroadcastRequest.matchesTarget(prepared.targets, player.getUniqueId(), player.getName())) {
                 continue;
             }
-            sendLegacySingle(type, request, player);
+            sendLegacySingle(prepared, player);
             delivered++;
         }
         return delivered;
     }
 
-    private static void sendLegacySingle(
-            ControlBroadcastRequest.Type type,
-            ControlBroadcastRequest request,
-            Player player
-    ) {
-        String message = BroadcastText.toLegacySection(request.getMessage(), SUPPORTS_LEGACY_HEX);
-        if (type == ControlBroadcastRequest.Type.CHAT) {
-            player.sendMessage(message);
+    private static void sendLegacySingle(PreparedBroadcast prepared, Player player) {
+        if (prepared.type == ControlBroadcastRequest.Type.CHAT) {
+            player.sendMessage(prepared.legacyMessage);
             return;
         }
-        if (type == ControlBroadcastRequest.Type.TITLE) {
-            String subtitle = BroadcastText.toLegacySection(request.getSubtitle(), SUPPORTS_LEGACY_HEX);
+        if (prepared.type == ControlBroadcastRequest.Type.TITLE) {
             sendLegacyTitle(
                     player,
-                    message,
-                    subtitle,
-                    BroadcastText.msToTicks(request.effectiveFadeInMs()),
-                    BroadcastText.msToTicks(request.effectiveStayMs()),
-                    BroadcastText.msToTicks(request.effectiveFadeOutMs()));
+                    prepared.legacyMessage,
+                    prepared.legacySubtitle,
+                    prepared.fadeInTicks,
+                    prepared.stayTicks,
+                    prepared.fadeOutTicks);
             return;
         }
         // ACTIONBAR
         if (SPIGOT_ACTION_BAR_TYPE != null && SPIGOT_FROM_LEGACY != null && SPIGOT_SEND_MESSAGE != null) {
             try {
-                Object components = SPIGOT_FROM_LEGACY.invoke(null, message);
+                Object components = SPIGOT_FROM_LEGACY.invoke(null, prepared.legacyMessage);
                 SPIGOT_SEND_MESSAGE.invoke(player.spigot(), SPIGOT_ACTION_BAR_TYPE, components);
                 return;
             } catch (Throwable ignored) {
                 // fall back to chat
             }
         }
-        player.sendMessage(message);
+        player.sendMessage(prepared.legacyMessage);
+    }
+
+    static final class PreparedBroadcast {
+        final ControlBroadcastRequest.Type type;
+        final Set<String> targets;
+        final Object msgComp;
+        final Object titleObj;
+        final String legacyMessage;
+        final String legacySubtitle;
+        final int fadeInTicks;
+        final int stayTicks;
+        final int fadeOutTicks;
+
+        PreparedBroadcast(
+                ControlBroadcastRequest.Type type,
+                Set<String> targets,
+                Object msgComp,
+                Object titleObj,
+                String legacyMessage,
+                String legacySubtitle,
+                int fadeInTicks,
+                int stayTicks,
+                int fadeOutTicks
+        ) {
+            this.type = type;
+            this.targets = targets;
+            this.msgComp = msgComp;
+            this.titleObj = titleObj;
+            this.legacyMessage = legacyMessage;
+            this.legacySubtitle = legacySubtitle;
+            this.fadeInTicks = fadeInTicks;
+            this.stayTicks = stayTicks;
+            this.fadeOutTicks = fadeOutTicks;
+        }
     }
 
     private static void sendLegacyTitle(
