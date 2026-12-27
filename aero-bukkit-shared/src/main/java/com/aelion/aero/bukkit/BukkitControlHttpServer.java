@@ -69,6 +69,7 @@ final class BukkitControlHttpServer {
     private volatile BukkitDrainManager drainManager;
     private volatile LocalServerState localState;
     private volatile BroadcastHandler broadcastHandler;
+    private volatile BukkitShutdownMessageHandler shutdownMessageHandler;
     private volatile String boundAddress = "";
     private volatile int boundPort;
     private HttpServer server;
@@ -142,6 +143,10 @@ final class BukkitControlHttpServer {
 
     void setLocalState(LocalServerState localState) {
         this.localState = localState;
+    }
+
+    void setShutdownMessageHandler(BukkitShutdownMessageHandler shutdownMessageHandler) {
+        this.shutdownMessageHandler = shutdownMessageHandler;
     }
 
     synchronized boolean isListening() {
@@ -319,6 +324,8 @@ final class BukkitControlHttpServer {
         if (state != null) {
             resp.withCustomState(state.customState());
             resp.withLocalJoinable(state.localJoinable());
+            resp.withGameGroup(state.gameGroup());
+            resp.withMapName(state.mapName());
         }
         OnlineRoster currentRoster = roster;
         if (currentRoster != null) {
@@ -581,13 +588,23 @@ final class BukkitControlHttpServer {
             return;
         }
         logger.info("Control API requested graceful shutdown");
+        BukkitShutdownMessageHandler handler = shutdownMessageHandler;
+        if (handler != null) {
+            handler.markShutdownRequested();
+        }
         if (!plugin.isEnabled()) {
             return;
         }
         try {
             Bukkit.getScheduler().runTask(plugin, () -> {
+                BukkitDrainManager drain = drainManager;
+                boolean draining = drain != null && drain.isDraining();
                 for (Player player : Bukkit.getOnlinePlayers()) {
-                    player.kickPlayer(SHUTDOWN_KICK);
+                    if (handler != null) {
+                        handler.kickPlayerForShutdown(player, draining, SHUTDOWN_KICK);
+                    } else {
+                        player.kickPlayer(SHUTDOWN_KICK);
+                    }
                 }
                 Bukkit.getServer().shutdown();
             });

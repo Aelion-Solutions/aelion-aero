@@ -28,6 +28,8 @@ public final class FleetServerSnapshot {
     private final String proxyName;
     private final String motd;
     private final String customState;
+    private final String gameGroup;
+    private final String mapName;
 
     /**
      * Creates a server snapshot without MOTD (legacy callers).
@@ -145,6 +147,63 @@ public final class FleetServerSnapshot {
             String motd,
             String customState
     ) {
+        this(
+                id,
+                name,
+                status,
+                software,
+                liveStatus,
+                currentPlayers,
+                maxPlayers,
+                groupId,
+                groupName,
+                joinable,
+                proxyName,
+                motd,
+                customState,
+                null,
+                null
+        );
+    }
+
+    /**
+     * Creates a server snapshot including optional plugin-reported game state, game group, and map
+     * metadata.
+     *
+     * @param id             panel server id (e.g. {@code cms_…})
+     * @param name           display / panel name
+     * @param status         provisioned status from the panel (may be {@code null} for group members)
+     * @param software       Minecraft software label (may be {@code null} for group members)
+     * @param liveStatus     live reachability / runtime status from the panel
+     * @param currentPlayers players currently online (panel view)
+     * @param maxPlayers     max players (panel view; {@code 0} if unknown)
+     * @param groupId        owning group id, or {@code null} if ungrouped
+     * @param groupName      owning group display name, or {@code null}
+     * @param joinable       whether the panel considers this backend joinable
+     * @param proxyName      name registered on the proxy for Connect; Aero falls back to
+     *                       {@code name} when the panel omits {@code proxyName}
+     * @param motd           live server-list MOTD from the backend (may be {@code null})
+     * @param customState    plugin-reported game state (e.g. {@code LOBBY}, {@code INGAME}), or {@code null}
+     * @param gameGroup      optional plugin-reported logical game group, or {@code null}
+     * @param mapName        optional plugin-reported arena / map name, or {@code null}
+     */
+    public FleetServerSnapshot(
+            String id,
+            String name,
+            String status,
+            String software,
+            String liveStatus,
+            int currentPlayers,
+            int maxPlayers,
+            String groupId,
+            String groupName,
+            boolean joinable,
+            String proxyName,
+            String motd,
+            String customState,
+            String gameGroup,
+            String mapName
+    ) {
         this.id = id;
         this.name = name;
         this.status = status;
@@ -158,6 +217,8 @@ public final class FleetServerSnapshot {
         this.proxyName = proxyName;
         this.motd = motd;
         this.customState = customState;
+        this.gameGroup = gameGroup;
+        this.mapName = mapName;
     }
 
     /**
@@ -282,6 +343,24 @@ public final class FleetServerSnapshot {
         return customState;
     }
 
+    /**
+     * Plugin-reported logical game group / mode label, or {@code null} if unset.
+     *
+     * @return game group, or {@code null}
+     */
+    public String gameGroup() {
+        return gameGroup;
+    }
+
+    /**
+     * Plugin-reported active arena / map name, or {@code null} if unset.
+     *
+     * @return map name, or {@code null}
+     */
+    public String mapName() {
+        return mapName;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -303,7 +382,9 @@ public final class FleetServerSnapshot {
                 && Objects.equals(groupName, that.groupName)
                 && Objects.equals(proxyName, that.proxyName)
                 && Objects.equals(motd, that.motd)
-                && Objects.equals(customState, that.customState);
+                && Objects.equals(customState, that.customState)
+                && Objects.equals(gameGroup, that.gameGroup)
+                && Objects.equals(mapName, that.mapName);
     }
 
     @Override
@@ -312,7 +393,7 @@ public final class FleetServerSnapshot {
                 id, name, status, software, liveStatus,
                 Integer.valueOf(currentPlayers), Integer.valueOf(maxPlayers),
                 groupId, groupName, Boolean.valueOf(joinable),
-                proxyName, motd, customState
+                proxyName, motd, customState, gameGroup, mapName
         );
     }
 }

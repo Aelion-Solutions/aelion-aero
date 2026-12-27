@@ -108,4 +108,42 @@ class LocalServerStateAndStatusJsonTest {
         assertEquals("STARTING", decoded.getCustomState());
         assertEquals(Boolean.TRUE, decoded.getLocalJoinable());
     }
+
+    @Test
+    void updateGameStateAtomicallyUpdatesSanitizesAndSerializesMetadata() throws Exception {
+        AtomicInteger changes = new AtomicInteger();
+        LocalServerState state = new LocalServerState(changes::incrementAndGet);
+
+        assertTrue(state.updateGameState("in game", false, "  bedwars-4v4  ", "§aAncient\nTemple\t(v2)"));
+        assertEquals("IN_GAME", state.customState());
+        assertEquals(Boolean.FALSE, state.localJoinable());
+        assertEquals("bedwars-4v4", state.gameGroup());
+        assertEquals("Ancient Temple (v2)", state.mapName());
+        assertEquals(1, changes.get(), "Atomic updateGameState must fire listener only once");
+
+        // Identical normalized values should not re-trigger.
+        assertFalse(state.updateGameState("IN_GAME", false, "bedwars-4v4", "Ancient   Temple (v2)"));
+        assertEquals(1, changes.get());
+
+        // Overlong metadata is bounded to MAX_METADATA_LENGTH.
+        StringBuilder longMap = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            longMap.append('m');
+        }
+        assertTrue(state.updateGameState("lobby", true, "   ", longMap.toString()));
+        assertEquals("LOBBY", state.customState());
+        assertEquals(Boolean.TRUE, state.localJoinable());
+        assertNull(state.gameGroup());
+        assertEquals(LocalServerState.MAX_METADATA_LENGTH, state.mapName().length());
+        assertEquals(2, changes.get());
+
+        SelfStatusRequest req = new SelfStatusRequest("Arena #1", 8, 16);
+        req.setCustomState(state.customState());
+        req.setLocalJoinable(state.localJoinable());
+        req.setGameGroup("skywars-solo");
+        req.setMapName("Sky Island");
+        String json = AeroJson.mapper().writeValueAsString(req);
+        assertTrue(json.contains("\"gameGroup\":\"skywars-solo\""));
+        assertTrue(json.contains("\"mapName\":\"Sky Island\""));
+    }
 }

@@ -68,6 +68,14 @@ public final class BukkitConfigBridge {
                 root.put("api", apiMap);
             }
         }
+        ConfigurationSection shutdownMessages = config.getConfigurationSection("shutdown-messages");
+        if (shutdownMessages != null) {
+            Map<String, Object> smMap = new HashMap<>();
+            for (String key : shutdownMessages.getKeys(false)) {
+                smMap.put(key, shutdownMessages.get(key));
+            }
+            root.put("shutdown-messages", smMap);
+        }
         return root;
     }
 }

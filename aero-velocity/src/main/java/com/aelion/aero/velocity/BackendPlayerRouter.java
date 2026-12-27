@@ -1,9 +1,11 @@
 package com.aelion.aero.velocity;
 
 import com.aelion.aero.common.Permissions;
+import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendKickFallbackPolicy;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
+import com.aelion.aero.common.control.ShutdownMessagePolicy;
 import com.velocitypowered.api.event.ResultedEvent;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
@@ -16,6 +18,7 @@ import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -38,14 +41,11 @@ final class BackendPlayerRouter {
             "That server is currently draining or in maintenance.",
             NamedTextColor.YELLOW
     );
-    private static final Component FALLBACK_NOTICE = Component.text(
-            "Your server went offline. Sent you to a fallback lobby.",
-            NamedTextColor.YELLOW
-    );
 
     private final BackendRegistryService registryService;
     private final PlayerSessionTracker sessionTracker;
     private final JoinQueueService joinQueueService;
+    private final Supplier<AeroConfig> configSupplier;
     private final Logger logger;
 
     BackendPlayerRouter(
@@ -54,16 +54,28 @@ final class BackendPlayerRouter {
             JoinQueueService joinQueueService,
             Logger logger
     ) {
+        this(registryService, sessionTracker, joinQueueService, AeroConfig::empty, logger);
+    }
+
+    BackendPlayerRouter(
+            BackendRegistryService registryService,
+            PlayerSessionTracker sessionTracker,
+            JoinQueueService joinQueueService,
+            Supplier<AeroConfig> configSupplier,
+            Logger logger
+    ) {
         this.registryService = registryService;
         this.sessionTracker = sessionTracker;
         this.joinQueueService = joinQueueService;
+        this.configSupplier = configSupplier == null ? AeroConfig::empty : configSupplier;
         this.logger = logger;
     }
 
     @Subscribe(priority = EARLY_PRIORITY)
     public void onLogin(LoginEvent event) {
         if (registryService.isProxyDraining()) {
-            event.setResult(ResultedEvent.ComponentResult.denied(DRAIN_DENY));
+            Component custom = VelocityShutdownMessages.formatProxyShutdown(currentConfig());
+            event.setResult(ResultedEvent.ComponentResult.denied(custom != null ? custom : DRAIN_DENY));
         }
     }
 
@@ -156,17 +168,39 @@ final class BackendPlayerRouter {
         if (!BackendKickFallbackPolicy.shouldFallback(plainReason, backendDraining)) {
             return;
         }
+        AeroConfig cfg = currentConfig();
+        AeroConfig.ShutdownMessagesConfig msgCfg = cfg.shutdownMessages();
+
         Optional<RegisteredServer> fallback = registryService.resolveInitialServer(kickedFromName);
-        if (fallback.isEmpty()) {
-            return;
+        if (fallback.isPresent()) {
+            String fallbackName = fallback.get().getServerInfo().getName();
+            if (!BackendRegistryService.sanitizeName(fallbackName)
+                    .equals(BackendRegistryService.sanitizeName(kickedFromName))) {
+                logger.info("Redirecting {} from {} → {} after backend disconnect",
+                        event.getPlayer().getUsername(), kickedFromName, fallbackName);
+                Component rescued = VelocityShutdownMessages.formatBackendRescuedChat(
+                        cfg, kickedFromName, fallbackName, plainReason);
+                if (rescued != null) {
+                    event.setResult(KickedFromServerEvent.RedirectPlayer.create(fallback.get(), rescued));
+                } else {
+                    event.setResult(KickedFromServerEvent.RedirectPlayer.create(fallback.get()));
+                }
+                return;
+            }
         }
-        String fallbackName = fallback.get().getServerInfo().getName();
-        if (BackendRegistryService.sanitizeName(fallbackName)
-                .equals(BackendRegistryService.sanitizeName(kickedFromName))) {
-            return;
+
+        // No healthy fallback lobby available: replace vanilla shutdown reason with configured
+        // backend-no-lobby screen, strictly preserving custom server kicks/reasons.
+        if (ShutdownMessagePolicy.shouldReplaceReason(plainReason, msgCfg)) {
+            Component noLobby = VelocityShutdownMessages.formatBackendNoLobby(cfg, kickedFromName, plainReason);
+            if (noLobby != null) {
+                event.setResult(KickedFromServerEvent.DisconnectPlayer.create(noLobby));
+            }
         }
-        logger.info("Redirecting {} from {} → {} after backend disconnect",
-                event.getPlayer().getUsername(), kickedFromName, fallbackName);
-        event.setResult(KickedFromServerEvent.RedirectPlayer.create(fallback.get(), FALLBACK_NOTICE));
+    }
+
+    private AeroConfig currentConfig() {
+        AeroConfig cfg = configSupplier.get();
+        return cfg == null ? AeroConfig.empty() : cfg;
     }
 }

@@ -88,6 +88,29 @@ public final class BroadcastText {
     }
 
     /**
+     * Escapes untrusted dynamic placeholder text for safe embedding inside a MiniMessage string,
+     * matching Adventure {@code MiniMessage#escapeTags} semantics ({@code \} -> {@code \\},
+     * {@code <} -> {@code \<}) while stripping C0/DEL control characters.
+     */
+    public static String escapeMiniMessageTags(String input) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(input.length() + 8);
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            if (c < 0x20 || c == 0x7F) {
+                continue;
+            }
+            if (c == '\\' || c == '<') {
+                out.append('\\');
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    /**
      * Strips disallowed interactive/dangerous MiniMessage tags while preserving visual formatting
      * tags (colors, decorations, gradients, rainbow, reset, newline) and inner text.
      */

@@ -273,4 +273,21 @@ final class BungeeFleetService implements AeroFleetService {
         whitelistGuard.checkAccess("getLocalState", true);
         return localState.customState();
     }
+
+    /**
+     * Enforces {@code api.whitelist} and performs a safe no-op on BungeeCord/Waterfall proxies,
+     * where game rounds and arena metadata are owned by backend servers.
+     */
+    @Override
+    public void updateGameState(String gameState, boolean joinable, String gameGroup, String mapName) {
+        whitelistGuard.checkAccess("updateGameState", false);
+    }
+
+    /**
+     * Enforces {@code api.whitelist} and performs a safe no-op on BungeeCord/Waterfall proxies.
+     */
+    @Override
+    public void updateGameState(String gameState, boolean joinable, String mapName) {
+        whitelistGuard.checkAccess("updateGameState", false);
+    }
 }

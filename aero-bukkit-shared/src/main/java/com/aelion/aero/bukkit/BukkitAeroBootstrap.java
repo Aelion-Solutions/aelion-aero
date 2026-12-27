@@ -62,6 +62,7 @@ public final class BukkitAeroBootstrap {
     private volatile LocalServerState localState;
     private volatile SelfStatusReporter selfStatusReporter;
     private volatile BukkitBroadcastDispatcher broadcastDispatcher;
+    private volatile BukkitShutdownMessageHandler shutdownMessageHandler;
     private final ConnectionTactics.RoundRobinState sendRoundRobin = new ConnectionTactics.RoundRobinState();
 
     public BukkitAeroBootstrap(JavaPlugin plugin) {
@@ -170,6 +171,12 @@ public final class BukkitAeroBootstrap {
                         reporter.triggerNow();
                     }
                 });
+        shutdownMessageHandler = new BukkitShutdownMessageHandler(
+                plugin,
+                configRef,
+                this::fleetService,
+                () -> drainManager != null && drainManager.isDraining());
+        drainManager.setShutdownMessageHandler(shutdownMessageHandler);
         selfStatusReporter = new SelfStatusReporter(
                 configRef,
                 motdTracker,
@@ -187,6 +194,7 @@ public final class BukkitAeroBootstrap {
             controlHttpServer.setTelemetryCollector(telemetryCollector);
             controlHttpServer.setDrainManager(drainManager);
             controlHttpServer.setLocalState(localState);
+            controlHttpServer.setShutdownMessageHandler(shutdownMessageHandler);
         }
     }
 
@@ -194,6 +202,11 @@ public final class BukkitAeroBootstrap {
         ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.disable");
         disabled = true;
         ready.set(false);
+        if (shutdownMessageHandler != null) {
+            shutdownMessageHandler.onServerDisable();
+            shutdownMessageHandler.unregister();
+            shutdownMessageHandler = null;
+        }
         if (drainManager != null) {
             drainManager.stop();
             drainManager = null;
@@ -271,7 +284,8 @@ public final class BukkitAeroBootstrap {
                         fallback.panelInsecureSsl(),
                         fallback.control(),
                         previous.apiWhitelist(),
-                        fallback.joinQueue());
+                        fallback.joinQueue(),
+                        fallback.shutdownMessages());
             }
             configRef.set(fallback);
         }
@@ -338,7 +352,9 @@ public final class BukkitAeroBootstrap {
             controlHttpServer.setTelemetryCollector(telemetryCollector);
             controlHttpServer.setDrainManager(drainManager);
             controlHttpServer.setLocalState(localState);
+            controlHttpServer.setShutdownMessageHandler(shutdownMessageHandler);
         }
+        controlHttpServer.setShutdownMessageHandler(shutdownMessageHandler);
         try {
             controlHttpServer.start(config().control());
         } catch (IOException e) {

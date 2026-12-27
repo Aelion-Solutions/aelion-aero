@@ -23,9 +23,18 @@ public final class AeroConfig {
     private final ControlConfig control;
     private final ApiWhitelistConfig apiWhitelist;
     private final JoinQueueConfig joinQueue;
+    private final ShutdownMessagesConfig shutdownMessages;
 
     public AeroConfig(String panelUrl, String serverId, String token, ControlConfig control) {
-        this(panelUrl, serverId, token, false, control, ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
+        this(
+                panelUrl,
+                serverId,
+                token,
+                false,
+                control,
+                ApiWhitelistConfig.disabled(),
+                JoinQueueConfig.defaults(),
+                ShutdownMessagesConfig.defaults());
     }
 
     public AeroConfig(
@@ -35,7 +44,15 @@ public final class AeroConfig {
             boolean panelInsecureSsl,
             ControlConfig control
     ) {
-        this(panelUrl, serverId, token, panelInsecureSsl, control, ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
+        this(
+                panelUrl,
+                serverId,
+                token,
+                panelInsecureSsl,
+                control,
+                ApiWhitelistConfig.disabled(),
+                JoinQueueConfig.defaults(),
+                ShutdownMessagesConfig.defaults());
     }
 
     public AeroConfig(
@@ -46,7 +63,15 @@ public final class AeroConfig {
             ControlConfig control,
             ApiWhitelistConfig apiWhitelist
     ) {
-        this(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, JoinQueueConfig.defaults());
+        this(
+                panelUrl,
+                serverId,
+                token,
+                panelInsecureSsl,
+                control,
+                apiWhitelist,
+                JoinQueueConfig.defaults(),
+                ShutdownMessagesConfig.defaults());
     }
 
     public AeroConfig(
@@ -58,6 +83,27 @@ public final class AeroConfig {
             ApiWhitelistConfig apiWhitelist,
             JoinQueueConfig joinQueue
     ) {
+        this(
+                panelUrl,
+                serverId,
+                token,
+                panelInsecureSsl,
+                control,
+                apiWhitelist,
+                joinQueue,
+                ShutdownMessagesConfig.defaults());
+    }
+
+    public AeroConfig(
+            String panelUrl,
+            String serverId,
+            String token,
+            boolean panelInsecureSsl,
+            ControlConfig control,
+            ApiWhitelistConfig apiWhitelist,
+            JoinQueueConfig joinQueue,
+            ShutdownMessagesConfig shutdownMessages
+    ) {
         this.panelUrl = panelUrl == null ? "" : panelUrl.trim();
         this.serverId = serverId == null ? "" : serverId.trim();
         this.token = token == null ? "" : token.trim();
@@ -65,11 +111,19 @@ public final class AeroConfig {
         this.control = control == null ? ControlConfig.disabled() : control;
         this.apiWhitelist = apiWhitelist == null ? ApiWhitelistConfig.disabled() : apiWhitelist;
         this.joinQueue = joinQueue == null ? JoinQueueConfig.defaults() : joinQueue;
+        this.shutdownMessages = shutdownMessages == null ? ShutdownMessagesConfig.defaults() : shutdownMessages;
     }
 
     public static AeroConfig empty() {
         return new AeroConfig(
-                "", "", "", false, ControlConfig.disabled(), ApiWhitelistConfig.disabled(), JoinQueueConfig.defaults());
+                "",
+                "",
+                "",
+                false,
+                ControlConfig.disabled(),
+                ApiWhitelistConfig.disabled(),
+                JoinQueueConfig.defaults(),
+                ShutdownMessagesConfig.defaults());
     }
 
     public String panelUrl() {
@@ -101,6 +155,10 @@ public final class AeroConfig {
 
     public JoinQueueConfig joinQueue() {
         return joinQueue;
+    }
+
+    public ShutdownMessagesConfig shutdownMessages() {
+        return shutdownMessages;
     }
 
     public boolean isPanelConfigured() {
@@ -150,7 +208,13 @@ public final class AeroConfig {
         if (jqObj instanceof Map) {
             joinQueue = JoinQueueConfig.fromMap((Map<String, Object>) jqObj);
         }
-        return new AeroConfig(panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, joinQueue);
+        ShutdownMessagesConfig shutdownMessages = ShutdownMessagesConfig.defaults();
+        Object smObj = root.get("shutdown-messages");
+        if (smObj instanceof Map) {
+            shutdownMessages = ShutdownMessagesConfig.fromMap((Map<String, Object>) smObj);
+        }
+        return new AeroConfig(
+                panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, joinQueue, shutdownMessages);
     }
 
     private static String stringVal(Object value) {
@@ -498,6 +562,167 @@ public final class AeroConfig {
             } catch (NumberFormatException e) {
                 return defaultValue;
             }
+        }
+    }
+
+    /**
+     * Configurable shutdown and lobby-rescue messages ({@code shutdown-messages} in {@code config.yml}).
+     *
+     * <p>Setting any individual message template to blank ({@code ""}) or {@code false} (or setting
+     * its optional {@code <key>-enabled: false} flag) disables Aero's override for that scenario so
+     * downstream proxy or lobby plugins can own it cleanly.
+     */
+    public static final class ShutdownMessagesConfig {
+
+        public static final boolean DEFAULT_ENABLED = true;
+        public static final boolean DEFAULT_PRESERVE_CUSTOM_REASONS = true;
+        public static final String DEFAULT_NETWORK_NAME = "Aelion Cloud";
+        public static final String DEFAULT_PROXY_SHUTDOWN =
+                "<bold><#A98FFF>Network Restarting</#A98FFF></bold>\n\n"
+                        + "<gray>This proxy is restarting for maintenance or an update.</gray>\n"
+                        + "<dark_gray>Please reconnect in a few seconds.</dark_gray>";
+        public static final String DEFAULT_BACKEND_RESCUED_CHAT =
+                "<#A98FFF>▸</#A98FFF> <gray><server> is restarting — moved you to <white><target></white>.</gray>";
+        public static final String DEFAULT_BACKEND_NO_LOBBY =
+                "<bold><#F59E0B>Server Restarting</#F59E0B></bold>\n\n"
+                        + "<gray><server> is shutting down and no fallback lobby is currently available.</gray>\n"
+                        + "<dark_gray>Please reconnect shortly.</dark_gray>";
+        public static final String DEFAULT_MAINTENANCE_DRAIN =
+                "<bold><#F59E0B>Scheduled Maintenance</#F59E0B></bold>\n\n"
+                        + "<gray>This server is currently draining for maintenance.</gray>\n"
+                        + "<dark_gray>Check back in a moment.</dark_gray>";
+
+        private final boolean enabled;
+        private final boolean preserveCustomReasons;
+        private final String networkName;
+        private final String proxyShutdown;
+        private final String backendRescuedChat;
+        private final String backendNoLobby;
+        private final String maintenanceDrain;
+
+        public ShutdownMessagesConfig(
+                boolean enabled,
+                boolean preserveCustomReasons,
+                String networkName,
+                String proxyShutdown,
+                String backendRescuedChat,
+                String backendNoLobby,
+                String maintenanceDrain
+        ) {
+            this.enabled = enabled;
+            this.preserveCustomReasons = preserveCustomReasons;
+            this.networkName = Strings.isBlank(networkName) ? DEFAULT_NETWORK_NAME : networkName.trim();
+            this.proxyShutdown = proxyShutdown == null ? "" : proxyShutdown.trim();
+            this.backendRescuedChat = backendRescuedChat == null ? "" : backendRescuedChat.trim();
+            this.backendNoLobby = backendNoLobby == null ? "" : backendNoLobby.trim();
+            this.maintenanceDrain = maintenanceDrain == null ? "" : maintenanceDrain.trim();
+        }
+
+        public static ShutdownMessagesConfig defaults() {
+            return new ShutdownMessagesConfig(
+                    DEFAULT_ENABLED,
+                    DEFAULT_PRESERVE_CUSTOM_REASONS,
+                    DEFAULT_NETWORK_NAME,
+                    DEFAULT_PROXY_SHUTDOWN,
+                    DEFAULT_BACKEND_RESCUED_CHAT,
+                    DEFAULT_BACKEND_NO_LOBBY,
+                    DEFAULT_MAINTENANCE_DRAIN);
+        }
+
+        public static ShutdownMessagesConfig disabled() {
+            return new ShutdownMessagesConfig(
+                    false,
+                    DEFAULT_PRESERVE_CUSTOM_REASONS,
+                    DEFAULT_NETWORK_NAME,
+                    DEFAULT_PROXY_SHUTDOWN,
+                    DEFAULT_BACKEND_RESCUED_CHAT,
+                    DEFAULT_BACKEND_NO_LOBBY,
+                    DEFAULT_MAINTENANCE_DRAIN);
+        }
+
+        public boolean enabled() {
+            return enabled;
+        }
+
+        public boolean preserveCustomReasons() {
+            return preserveCustomReasons;
+        }
+
+        public String networkName() {
+            return networkName;
+        }
+
+        public String proxyShutdown() {
+            return proxyShutdown;
+        }
+
+        public String backendRescuedChat() {
+            return backendRescuedChat;
+        }
+
+        public String backendNoLobby() {
+            return backendNoLobby;
+        }
+
+        public String maintenanceDrain() {
+            return maintenanceDrain;
+        }
+
+        public boolean isProxyShutdownEnabled() {
+            return enabled && !proxyShutdown.isEmpty();
+        }
+
+        public boolean isBackendRescuedChatEnabled() {
+            return enabled && !backendRescuedChat.isEmpty();
+        }
+
+        public boolean isBackendNoLobbyEnabled() {
+            return enabled && !backendNoLobby.isEmpty();
+        }
+
+        public boolean isMaintenanceDrainEnabled() {
+            return enabled && !maintenanceDrain.isEmpty();
+        }
+
+        public static ShutdownMessagesConfig fromMap(Map<String, Object> map) {
+            if (map == null) {
+                return defaults();
+            }
+            boolean enabled = boolVal(map.get("enabled"), DEFAULT_ENABLED);
+            boolean preserveCustom = boolVal(map.get("preserve-custom-reasons"), DEFAULT_PRESERVE_CUSTOM_REASONS);
+            String networkName = map.containsKey("network-name")
+                    ? stringVal(map.get("network-name"))
+                    : DEFAULT_NETWORK_NAME;
+            String proxyShutdown = templateVal(map, "proxy-shutdown", DEFAULT_PROXY_SHUTDOWN);
+            String backendRescuedChat = templateVal(map, "backend-rescued-chat", DEFAULT_BACKEND_RESCUED_CHAT);
+            String backendNoLobby = templateVal(map, "backend-no-lobby", DEFAULT_BACKEND_NO_LOBBY);
+            String maintenanceDrain = templateVal(map, "maintenance-drain", DEFAULT_MAINTENANCE_DRAIN);
+            return new ShutdownMessagesConfig(
+                    enabled,
+                    preserveCustom,
+                    networkName,
+                    proxyShutdown,
+                    backendRescuedChat,
+                    backendNoLobby,
+                    maintenanceDrain);
+        }
+
+        private static String templateVal(Map<String, Object> map, String key, String defaultTemplate) {
+            String toggleKey = key + "-enabled";
+            if (map.containsKey(toggleKey) && !boolVal(map.get(toggleKey), true)) {
+                return "";
+            }
+            if (!map.containsKey(key)) {
+                return defaultTemplate;
+            }
+            Object raw = map.get(key);
+            if (raw == null) {
+                return "";
+            }
+            if (raw instanceof Boolean) {
+                return ((Boolean) raw).booleanValue() ? defaultTemplate : "";
+            }
+            return Objects.toString(raw, "").trim();
         }
     }
 }

@@ -61,6 +61,7 @@ final class BukkitDrainManager implements Listener {
     private volatile String denyMessage = DEFAULT_DENY_MESSAGE;
     private volatile String currentReason = "";
     private volatile String currentTargetGroup;
+    private volatile BukkitShutdownMessageHandler shutdownMessageHandler;
     private BukkitTask countdownTask;
 
     BukkitDrainManager(
@@ -75,6 +76,10 @@ final class BukkitDrainManager implements Listener {
         this.fleetSupplier = fleetSupplier;
         this.onDrainStateChanged = onDrainStateChanged;
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
+    }
+
+    void setShutdownMessageHandler(BukkitShutdownMessageHandler shutdownMessageHandler) {
+        this.shutdownMessageHandler = shutdownMessageHandler;
     }
 
     boolean isDraining() {
@@ -123,15 +128,19 @@ final class BukkitDrainManager implements Listener {
         final String template = Strings.isBlank(req.getMessage())
                 ? DEFAULT_WARNING_TEMPLATE
                 : Strings.sanitizeMessage(req.getMessage().trim(), 512, false);
-        final String kickReason = Strings.isBlank(req.getKickMessage())
-                ? DEFAULT_KICK_MESSAGE
-                : Strings.sanitizeMessage(req.getKickMessage().trim(), 512, false);
+        final boolean customKickProvided = !Strings.isBlank(req.getKickMessage());
+        final String kickReason = customKickProvided
+                ? Strings.sanitizeMessage(req.getKickMessage().trim(), 512, false)
+                : DEFAULT_KICK_MESSAGE;
         final String eventReason = Strings.isNotBlank(req.getReason())
                 ? Strings.sanitizeMessage(req.getReason().trim(), 512, false)
                 : (Strings.isNotBlank(req.getMessage())
                         ? Strings.sanitizeMessage(req.getMessage().trim(), 512, false)
                         : "drain");
-        this.denyMessage = kickReason;
+        BukkitShutdownMessageHandler handler = shutdownMessageHandler;
+        this.denyMessage = customKickProvided
+                ? kickReason
+                : (handler != null ? handler.formatDrainDenyLegacy(kickReason) : kickReason);
         final String targetServer = Strings.isBlank(req.getTargetServer()) ? null : req.getTargetServer().trim();
         final String targetGroup = Strings.isBlank(req.getTargetGroup()) ? null : req.getTargetGroup().trim();
         this.currentReason = eventReason;
@@ -145,7 +154,7 @@ final class BukkitDrainManager implements Listener {
                 + Bukkit.getOnlinePlayers().size() + ")");
 
         if (countdown <= 0 || Bukkit.getOnlinePlayers().isEmpty()) {
-            evacuateAll(targetServer, targetGroup, kickReason, shutdownAfter);
+            evacuateAll(targetServer, targetGroup, kickReason, customKickProvided, shutdownAfter);
             return ControlDrainResponse.of(true, Bukkit.getOnlinePlayers().size(), 0, null, "evacuated");
         }
 
@@ -169,7 +178,7 @@ final class BukkitDrainManager implements Listener {
                 if (left <= 0) {
                     remainingSeconds.set(0);
                     cancelCountdown();
-                    evacuateAll(targetServer, targetGroup, kickReason, shutdownAfter);
+                    evacuateAll(targetServer, targetGroup, kickReason, customKickProvided, shutdownAfter);
                     return;
                 }
                 if (shouldAnnounce(left)) {
@@ -202,6 +211,7 @@ final class BukkitDrainManager implements Listener {
             String targetServer,
             String targetGroup,
             String kickReason,
+            boolean customKickProvided,
             boolean shutdownAfter
     ) {
         Collection<? extends Player> online = new ArrayList<Player>(Bukkit.getOnlinePlayers());
@@ -215,6 +225,7 @@ final class BukkitDrainManager implements Listener {
         AeroConfig cfg = configRef == null ? null : configRef.get();
         String selfId = cfg == null ? "" : cfg.serverId();
         Map<String, Integer> virtualAdded = new HashMap<String, Integer>();
+        BukkitShutdownMessageHandler handler = shutdownMessageHandler;
 
         int transferred = 0;
         int kicked = 0;
@@ -229,7 +240,11 @@ final class BukkitDrainManager implements Listener {
                 Integer prev = virtualAdded.get(destProxy);
                 virtualAdded.put(destProxy, Integer.valueOf((prev == null ? 0 : prev.intValue()) + 1));
             } else {
-                player.kickPlayer(kickReason);
+                if (!customKickProvided && handler != null) {
+                    handler.kickPlayerForShutdown(player, true, kickReason);
+                } else {
+                    player.kickPlayer(kickReason);
+                }
                 kicked++;
             }
         }
@@ -240,6 +255,10 @@ final class BukkitDrainManager implements Listener {
     }
 
     private void scheduleShutdown() {
+        BukkitShutdownMessageHandler handler = shutdownMessageHandler;
+        if (handler != null) {
+            handler.markShutdownRequested();
+        }
         if (!plugin.isEnabled()) {
             return;
         }

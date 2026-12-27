@@ -126,6 +126,30 @@ final class BukkitBroadcastDispatcher {
         this.plugin = plugin;
     }
 
+    static boolean hasAdventureMiniMessage() {
+        return MINI_MESSAGE != null && MINI_DESERIALIZE != null;
+    }
+
+    static boolean supportsLegacyHex() {
+        return SUPPORTS_LEGACY_HEX;
+    }
+
+    /**
+     * Deserializes an already-sanitized MiniMessage string (e.g. produced by
+     * {@code ShutdownMessageFormatter.formatMiniMessage}) using the visual-only Adventure
+     * {@code MiniMessage} instance, or returns {@code null} when Adventure is unavailable.
+     */
+    static Object deserializeSafeMiniMessage(String safeMiniMessage) {
+        if (MINI_MESSAGE == null || MINI_DESERIALIZE == null || safeMiniMessage == null) {
+            return null;
+        }
+        try {
+            return MINI_DESERIALIZE.invoke(MINI_MESSAGE, safeMiniMessage);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     /**
      * Dispatch a validated broadcast request, marshaling onto the primary thread when called off-thread.
      */

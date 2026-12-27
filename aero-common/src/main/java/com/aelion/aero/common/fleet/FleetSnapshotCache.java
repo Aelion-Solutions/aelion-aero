@@ -401,7 +401,9 @@ public final class FleetSnapshotCache {
                 joinable,
                 proxy,
                 r.getMotd(),
-                r.getCustomState()
+                r.getCustomState(),
+                r.getGameGroup(),
+                r.getMapName()
         );
     }
 
@@ -429,7 +431,9 @@ public final class FleetSnapshotCache {
                             joinable,
                             proxy,
                             m.getMotd(),
-                            m.getCustomState()
+                            m.getCustomState(),
+                            m.getGameGroup(),
+                            m.getMapName()
                     ));
                 }
             }

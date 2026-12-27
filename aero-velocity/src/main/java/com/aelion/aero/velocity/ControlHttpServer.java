@@ -721,10 +721,12 @@ final class ControlHttpServer {
         }
         logger.info("Control API requested graceful shutdown");
         proxy.getScheduler().buildTask(plugin, () -> {
+            Component custom = VelocityShutdownMessages.formatProxyShutdown(plugin.aeroConfig());
+            Component reason = custom != null ? custom : Component.text("Server is shutting down.");
             for (var player : proxy.getAllPlayers()) {
-                player.disconnect(Component.text("Server is shutting down."));
+                player.disconnect(reason);
             }
-            proxy.shutdown(Component.text("Aero control shutdown"));
+            proxy.shutdown(custom != null ? custom : Component.text("Aero control shutdown"));
         }).schedule();
     }
 

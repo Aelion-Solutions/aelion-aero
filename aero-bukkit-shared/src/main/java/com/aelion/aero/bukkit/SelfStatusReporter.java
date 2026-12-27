@@ -64,6 +64,8 @@ public final class SelfStatusReporter {
     private volatile Boolean lastDrainingSent;
     private volatile Boolean lastLocalJoinableSent;
     private volatile String lastCustomStateSent;
+    private volatile String lastGameGroupSent;
+    private volatile String lastMapNameSent;
     private volatile double lastTps1mSent = Double.NaN;
     private volatile long lastPushAtMs;
     private volatile int consecutiveFailures;
@@ -223,14 +225,19 @@ public final class SelfStatusReporter {
             final boolean draining = drainingSupplier != null && drainingSupplier.getAsBoolean();
             final Boolean localJoinable = localState.localJoinable();
             final String customState = localState.customState();
+            final String gameGroup = localState.gameGroup();
+            final String mapName = localState.mapName();
             final ServerTelemetryCollector.Snapshot telemetry =
                     telemetrySupplier == null ? null : telemetrySupplier.get();
             final double tps1m = telemetry == null ? Double.NaN : telemetry.tps1m;
 
-            if (!force && unchanged(motd, players, max, draining, localJoinable, customState, tps1m, nowMs)) {
+            if (!force && unchanged(
+                    motd, players, max, draining, localJoinable, customState, gameGroup, mapName, tps1m, nowMs)) {
                 return;
             }
-            pushStatus(config, motd, players, max, draining, localJoinable, customState, telemetry, nowMs);
+            pushStatus(
+                    config, motd, players, max, draining, localJoinable, customState, gameGroup, mapName, telemetry,
+                    nowMs);
         } finally {
             pushInFlight.set(false);
             if (dirtyDuringPush.compareAndSet(true, false)) {
@@ -246,6 +253,8 @@ public final class SelfStatusReporter {
             boolean draining,
             Boolean localJoinable,
             String customState,
+            String gameGroup,
+            String mapName,
             double tps1m,
             long nowMs
     ) {
@@ -259,6 +268,12 @@ public final class SelfStatusReporter {
             return false;
         }
         if (!Objects.equals(lastCustomStateSent, customState)) {
+            return false;
+        }
+        if (!Objects.equals(lastGameGroupSent, gameGroup)) {
+            return false;
+        }
+        if (!Objects.equals(lastMapNameSent, mapName)) {
             return false;
         }
         if (!Double.isNaN(tps1m) && !Double.isNaN(lastTps1mSent)
@@ -276,6 +291,8 @@ public final class SelfStatusReporter {
             boolean draining,
             Boolean localJoinable,
             String customState,
+            String gameGroup,
+            String mapName,
             ServerTelemetryCollector.Snapshot telemetry,
             long nowMs
     ) {
@@ -289,6 +306,8 @@ public final class SelfStatusReporter {
             req.setJoinable(Boolean.valueOf(localState.effectiveJoinable(draining, players, max)));
             req.setLocalJoinable(localJoinable);
             req.setCustomState(customState);
+            req.setGameGroup(gameGroup);
+            req.setMapName(mapName);
             if (telemetry != null) {
                 req.setTps(telemetry.tpsArray());
                 req.setMspt(telemetry.mspt);
@@ -302,6 +321,8 @@ public final class SelfStatusReporter {
             lastDrainingSent = Boolean.valueOf(draining);
             lastLocalJoinableSent = localJoinable;
             lastCustomStateSent = customState;
+            lastGameGroupSent = gameGroup;
+            lastMapNameSent = mapName;
             lastTps1mSent = telemetry == null ? Double.NaN : telemetry.tps1m;
             lastPushAtMs = nowMs;
             consecutiveFailures = 0;
