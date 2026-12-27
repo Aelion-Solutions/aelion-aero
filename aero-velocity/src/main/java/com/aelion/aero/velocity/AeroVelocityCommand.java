@@ -165,7 +165,8 @@ final class AeroVelocityCommand implements SimpleCommand {
             if (!player.isPresent()) {
                 return false;
             }
-            String reason = Strings.isBlank(message) ? "Kicked by Aelion Aero." : message;
+            String sanitized = Strings.isBlank(message) ? "" : Strings.sanitizeMessage(message, 512, false);
+            String reason = Strings.isBlank(sanitized) ? "Kicked by Aelion Aero." : sanitized;
             player.get().disconnect(Component.text(reason));
             return true;
         }

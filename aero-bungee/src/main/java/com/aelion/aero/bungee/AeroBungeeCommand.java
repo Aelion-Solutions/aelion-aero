@@ -81,7 +81,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
 
         @Override
         public void send(String legacyLine) {
-            sender.sendMessage(TextComponent.fromLegacy(legacyLine));
+            sender.sendMessage(BungeeBroadcastDispatcher.fromLegacyVisualOnly(legacyLine));
         }
 
         @Override
@@ -144,8 +144,9 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
             if (player == null) {
                 return false;
             }
-            String reason = Strings.isBlank(message) ? "Kicked by Aelion Aero." : message;
-            player.disconnect(TextComponent.fromLegacy(reason));
+            String sanitized = Strings.isBlank(message) ? "" : Strings.sanitizeMessage(message, 512, false);
+            String reason = Strings.isBlank(sanitized) ? "Kicked by Aelion Aero." : sanitized;
+            player.disconnect(BungeeBroadcastDispatcher.fromLegacyVisualOnly(reason));
             return true;
         }
 

@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -96,10 +97,29 @@ public final class ConnectionTactics {
     }
 
     /**
-     * In-memory round-robin counters keyed by group id (or strategy scope).
+     * Bounded LRU in-memory round-robin counters keyed by group id (or strategy scope).
      */
     public static final class RoundRobinState {
-        private final Map<String, AtomicInteger> counters = new HashMap<String, AtomicInteger>();
+        public static final int DEFAULT_MAX_SCOPES = 1024;
+
+        private final int maxScopes;
+        private final Map<String, AtomicInteger> counters;
+
+        public RoundRobinState() {
+            this(DEFAULT_MAX_SCOPES);
+        }
+
+        public RoundRobinState(int maxScopes) {
+            this.maxScopes = Math.max(1, maxScopes);
+            this.counters = new LinkedHashMap<String, AtomicInteger>(16, 0.75f, true) {
+                private static final long serialVersionUID = 1L;
+
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, AtomicInteger> eldest) {
+                    return size() > RoundRobinState.this.maxScopes;
+                }
+            };
+        }
 
         public synchronized int nextIndex(String key, int size) {
             if (size <= 0) {
@@ -114,6 +134,10 @@ public final class ConnectionTactics {
             int value = counter.getAndIncrement();
             int mod = value % size;
             return mod < 0 ? mod + size : mod;
+        }
+
+        synchronized int size() {
+            return counters.size();
         }
     }
 

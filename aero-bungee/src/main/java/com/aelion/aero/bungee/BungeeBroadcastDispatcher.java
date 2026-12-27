@@ -3,6 +3,7 @@ package com.aelion.aero.bungee;
 import com.aelion.aero.common.control.BroadcastText;
 import com.aelion.aero.common.control.ControlBroadcastRequest;
 import com.aelion.aero.common.control.ControlBroadcastResponse;
+import java.util.List;
 import java.util.Set;
 import net.md_5.bungee.api.ChatMessageType;
 import net.md_5.bungee.api.ProxyServer;
@@ -32,13 +33,13 @@ final class BungeeBroadcastDispatcher {
         boolean targeted = !targets.isEmpty();
 
         String legacyMessage = BroadcastText.toLegacySection(request.getMessage(), true);
-        BaseComponent messageComp = TextComponent.fromLegacy(legacyMessage);
+        BaseComponent messageComp = fromLegacyVisualOnly(legacyMessage);
         Title titleObj = null;
         if (type == ControlBroadcastRequest.Type.TITLE) {
             String legacySubtitle = BroadcastText.toLegacySection(request.getSubtitle(), true);
             titleObj = proxy.createTitle()
                     .title(messageComp)
-                    .subTitle(TextComponent.fromLegacy(legacySubtitle))
+                    .subTitle(fromLegacyVisualOnly(legacySubtitle))
                     .fadeIn(BroadcastText.msToTicks(request.effectiveFadeInMs()))
                     .stay(BroadcastText.msToTicks(request.effectiveStayMs()))
                     .fadeOut(BroadcastText.msToTicks(request.effectiveFadeOutMs()));
@@ -59,5 +60,32 @@ final class BungeeBroadcastDispatcher {
             delivered++;
         }
         return ControlBroadcastResponse.ok(delivered, type, targeted);
+    }
+
+    /**
+     * Converts legacy {@code §}-formatted text into a {@link BaseComponent} tree with all
+     * auto-linkified {@code ClickEvent}, {@code HoverEvent}, and {@code insertion} actions
+     * recursively stripped so untrusted URLs in chat, kick reasons, or broadcasts cannot become
+     * clickable {@code OPEN_URL} phishing links.
+     */
+    static BaseComponent fromLegacyVisualOnly(String legacyText) {
+        BaseComponent root = TextComponent.fromLegacy(legacyText == null ? "" : legacyText);
+        stripInteractiveEvents(root);
+        return root;
+    }
+
+    private static void stripInteractiveEvents(BaseComponent component) {
+        if (component == null) {
+            return;
+        }
+        component.setClickEvent(null);
+        component.setHoverEvent(null);
+        component.setInsertion(null);
+        List<BaseComponent> extra = component.getExtra();
+        if (extra != null) {
+            for (BaseComponent child : extra) {
+                stripInteractiveEvents(child);
+            }
+        }
     }
 }

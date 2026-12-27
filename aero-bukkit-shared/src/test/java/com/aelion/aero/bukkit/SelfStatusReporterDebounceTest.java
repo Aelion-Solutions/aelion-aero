@@ -184,6 +184,41 @@ class SelfStatusReporterDebounceTest {
         }
     }
 
+    @Test
+    void sustainedFlappingGameStateIsRateLimited() throws Exception {
+        AeroConfig cfg = new AeroConfig(
+                "https://panel.example", "srv-1", "token-1", AeroConfig.ControlConfig.disabled());
+        AtomicReference<AeroConfig> configRef = new AtomicReference<>(cfg);
+        java.util.concurrent.atomic.AtomicInteger pushes = new java.util.concurrent.atomic.AtomicInteger();
+        PanelClient stubClient = new StubStatusClient(req -> pushes.incrementAndGet());
+
+        try (AeroIo io = new AeroIo()) {
+            LocalServerState localState = new LocalServerState();
+            SelfStatusReporter reporter = new SelfStatusReporter(
+                    configRef,
+                    () -> "Arena",
+                    () -> 4,
+                    () -> 16,
+                    () -> null,
+                    () -> false,
+                    localState,
+                    c -> stubClient,
+                    io,
+                    Logger.getLogger("test"),
+                    20L);
+            localState.setOnChangeListener(reporter::triggerDebounced);
+
+            // Rapidly toggle state every 25ms for ~800ms (~32 updates; without rate limit this would push ~20+ times)
+            for (int i = 0; i < 32; i++) {
+                localState.updateGameState(i % 2 == 0 ? "STATE_A" : "STATE_B", i % 2 == 0, "grp", "map" + i);
+                Thread.sleep(25L);
+            }
+            assertTrue(pushes.get() >= 1, "Expected at least one status push");
+            assertTrue(pushes.get() <= 6,
+                    "Sustained state flapping must be rate-limited, got " + pushes.get() + " pushes");
+        }
+    }
+
     private static final class StubStatusClient implements PanelClient {
         private final java.util.function.Consumer<SelfStatusRequest> onPost;
 

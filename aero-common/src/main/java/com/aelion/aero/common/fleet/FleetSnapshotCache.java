@@ -264,16 +264,20 @@ public final class FleetSnapshotCache {
         } catch (PanelNotConfiguredException e) {
             lastError = "Aero panel not configured";
         } catch (PanelApiException e) {
-            lastError = "Panel HTTP " + e.statusCode() + ": " + e.getMessage();
+            lastError = "Panel HTTP " + e.statusCode() + ": " + Strings.sanitizeForLog(e.getMessage(), 200);
             recordFailure("Fleet refresh failed: " + lastError, null);
         } catch (IllegalArgumentException e) {
             // Clear cached ETags if a header/argument error occurs so polling can never wedge.
             Snapshot cur = snapshotRef.get();
             snapshotRef.set(new Snapshot(cur.fleetSnapshot, null, null));
-            lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            lastError = e.getMessage() == null
+                    ? e.getClass().getSimpleName()
+                    : Strings.sanitizeForLog(e.getMessage(), 200);
             recordFailure("Fleet refresh failed (cleared cached ETags)", e);
         } catch (RuntimeException e) {
-            lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            lastError = e.getMessage() == null
+                    ? e.getClass().getSimpleName()
+                    : Strings.sanitizeForLog(e.getMessage(), 200);
             recordFailure("Fleet refresh failed", e);
         } finally {
             refreshInFlight.set(false);

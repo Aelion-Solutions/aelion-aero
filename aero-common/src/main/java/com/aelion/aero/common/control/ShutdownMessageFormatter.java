@@ -12,6 +12,13 @@ package com.aelion.aero.common.control;
  */
 public final class ShutdownMessageFormatter {
 
+    /** Maximum accepted raw template length before truncation. */
+    public static final int MAX_TEMPLATE_LENGTH = 2048;
+    /** Maximum accepted length per dynamic placeholder value before escaping/insertion. */
+    public static final int MAX_PLACEHOLDER_LENGTH = 256;
+    /** Maximum rendered output length to prevent oversized Minecraft packet crashes. */
+    public static final int MAX_RENDERED_LENGTH = 4096;
+
     private static final String PLACEHOLDER_SERVER = "<server>";
     private static final String PLACEHOLDER_TARGET = "<target>";
     private static final String PLACEHOLDER_REASON = "<reason>";
@@ -21,8 +28,8 @@ public final class ShutdownMessageFormatter {
     }
 
     /**
-     * Renders {@code template} into a safe MiniMessage string ready for deserialization by a
-     * visual-only Adventure {@code MiniMessage} instance.
+     * Renders {@code template} into a safe, length-bounded MiniMessage string ready for
+     * deserialization by a visual-only Adventure {@code MiniMessage} instance.
      */
     public static String formatMiniMessage(
             String template,
@@ -34,16 +41,17 @@ public final class ShutdownMessageFormatter {
         if (template == null || template.isEmpty()) {
             return "";
         }
-        String safeTemplate = BroadcastText.toSafeMiniMessage(normalizeEscapedNewlines(template));
-        String safeServer = BroadcastText.escapeMiniMessageTags(nonNull(server));
-        String safeTarget = BroadcastText.escapeMiniMessageTags(nonNull(target));
-        String safeReason = BroadcastText.escapeMiniMessageTags(nonNull(reason));
-        String safeNetwork = BroadcastText.escapeMiniMessageTags(nonNull(network));
+        String boundedTemplate = truncate(normalizeEscapedNewlines(template), MAX_TEMPLATE_LENGTH);
+        String safeTemplate = BroadcastText.toSafeMiniMessage(boundedTemplate);
+        String safeServer = BroadcastText.escapeMiniMessageTags(truncate(nonNull(server), MAX_PLACEHOLDER_LENGTH));
+        String safeTarget = BroadcastText.escapeMiniMessageTags(truncate(nonNull(target), MAX_PLACEHOLDER_LENGTH));
+        String safeReason = BroadcastText.escapeMiniMessageTags(truncate(nonNull(reason), MAX_PLACEHOLDER_LENGTH));
+        String safeNetwork = BroadcastText.escapeMiniMessageTags(truncate(nonNull(network), MAX_PLACEHOLDER_LENGTH));
         return replacePlaceholders(safeTemplate, safeServer, safeTarget, safeReason, safeNetwork);
     }
 
     /**
-     * Renders {@code template} into legacy {@code §}-formatted text for platforms without
+     * Renders {@code template} into bounded legacy {@code §}-formatted text for platforms without
      * Adventure MiniMessage (BungeeCord, Bukkit 1.8–1.16). Placeholder values are inserted verbatim
      * as sanitized plain text (control chars and legacy {@code §} codes stripped) without ever
      * being interpreted as MiniMessage or legacy color tags.
@@ -59,25 +67,26 @@ public final class ShutdownMessageFormatter {
         if (template == null || template.isEmpty()) {
             return "";
         }
-        String safeTemplate = BroadcastText.toSafeMiniMessage(normalizeEscapedNewlines(template));
-        String safeServer = sanitizePlainValue(server);
-        String safeTarget = sanitizePlainValue(target);
-        String safeReason = sanitizePlainValue(reason);
-        String safeNetwork = sanitizePlainValue(network);
+        String boundedTemplate = truncate(normalizeEscapedNewlines(template), MAX_TEMPLATE_LENGTH);
+        String safeTemplate = BroadcastText.toSafeMiniMessage(boundedTemplate);
+        String safeServer = sanitizePlainValue(truncate(nonNull(server), MAX_PLACEHOLDER_LENGTH));
+        String safeTarget = sanitizePlainValue(truncate(nonNull(target), MAX_PLACEHOLDER_LENGTH));
+        String safeReason = sanitizePlainValue(truncate(nonNull(reason), MAX_PLACEHOLDER_LENGTH));
+        String safeNetwork = sanitizePlainValue(truncate(nonNull(network), MAX_PLACEHOLDER_LENGTH));
 
-        StringBuilder out = new StringBuilder(safeTemplate.length() + 32);
+        StringBuilder out = new StringBuilder(Math.min(safeTemplate.length() + 32, MAX_RENDERED_LENGTH));
         int len = safeTemplate.length();
         int chunkStart = 0;
         int i = 0;
-        while (i < len) {
+        while (i < len && out.length() < MAX_RENDERED_LENGTH) {
             if (safeTemplate.charAt(i) == '<') {
                 String replacement = matchPlaceholder(safeTemplate, i, safeServer, safeTarget, safeReason, safeNetwork);
                 if (replacement != null) {
                     if (i > chunkStart) {
-                        out.append(BroadcastText.toLegacySection(
-                                safeTemplate.substring(chunkStart, i), supportsHex));
+                        appendBounded(out, BroadcastText.toLegacySection(
+                                safeTemplate.substring(chunkStart, i), supportsHex), MAX_RENDERED_LENGTH);
                     }
-                    out.append(replacement);
+                    appendBounded(out, replacement, MAX_RENDERED_LENGTH);
                     i += matchedPlaceholderLength(safeTemplate, i);
                     chunkStart = i;
                     continue;
@@ -85,8 +94,13 @@ public final class ShutdownMessageFormatter {
             }
             i++;
         }
-        if (chunkStart < len) {
-            out.append(BroadcastText.toLegacySection(safeTemplate.substring(chunkStart), supportsHex));
+        if (chunkStart < len && out.length() < MAX_RENDERED_LENGTH) {
+            appendBounded(out, BroadcastText.toLegacySection(safeTemplate.substring(chunkStart), supportsHex),
+                    MAX_RENDERED_LENGTH);
+        }
+        // Never leave a dangling section sign after truncation.
+        while (out.length() > 0 && out.charAt(out.length() - 1) == '§') {
+            out.setLength(out.length() - 1);
         }
         return out.toString();
     }
@@ -98,14 +112,20 @@ public final class ShutdownMessageFormatter {
             String reason,
             String network
     ) {
-        StringBuilder out = new StringBuilder(template.length() + 32);
+        StringBuilder out = new StringBuilder(Math.min(template.length() + 32, MAX_RENDERED_LENGTH));
         int len = template.length();
         int i = 0;
-        while (i < len) {
+        while (i < len && out.length() < MAX_RENDERED_LENGTH) {
             if (template.charAt(i) == '<') {
                 String replacement = matchPlaceholder(template, i, server, target, reason, network);
                 if (replacement != null) {
-                    out.append(replacement);
+                    // If the preceding template text ends with an odd run of backslashes (e.g.
+                    // "Err \<reason>"), pair the trailing backslash so it cannot combine with
+                    // a leading "\<" in the escaped placeholder to unescape a live MiniMessage tag.
+                    if (hasOddTrailingBackslashes(out) && out.length() < MAX_RENDERED_LENGTH) {
+                        out.append('\\');
+                    }
+                    appendBoundedMiniMessage(out, replacement, MAX_RENDERED_LENGTH);
                     i += matchedPlaceholderLength(template, i);
                     continue;
                 }
@@ -113,7 +133,45 @@ public final class ShutdownMessageFormatter {
             out.append(template.charAt(i));
             i++;
         }
+        // Avoid leaving an unpaired trailing backslash at the truncation boundary.
+        if (hasOddTrailingBackslashes(out)) {
+            out.setLength(out.length() - 1);
+        }
         return out.toString();
+    }
+
+    private static boolean hasOddTrailingBackslashes(StringBuilder sb) {
+        int count = 0;
+        for (int idx = sb.length() - 1; idx >= 0 && sb.charAt(idx) == '\\'; idx--) {
+            count++;
+        }
+        return (count & 1) != 0;
+    }
+
+    private static void appendBounded(StringBuilder out, String text, int limit) {
+        if (text == null || text.isEmpty() || out.length() >= limit) {
+            return;
+        }
+        int remaining = limit - out.length();
+        if (text.length() <= remaining) {
+            out.append(text);
+        } else {
+            out.append(text, 0, remaining);
+        }
+    }
+
+    private static void appendBoundedMiniMessage(StringBuilder out, String escapedText, int limit) {
+        appendBounded(out, escapedText, limit);
+        if (hasOddTrailingBackslashes(out)) {
+            out.setLength(out.length() - 1);
+        }
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null || value.length() <= maxLength) {
+            return value == null ? "" : value;
+        }
+        return value.substring(0, maxLength);
     }
 
     private static String matchPlaceholder(

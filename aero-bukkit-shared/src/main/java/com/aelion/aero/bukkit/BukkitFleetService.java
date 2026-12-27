@@ -39,10 +39,11 @@ import org.bukkit.plugin.messaging.PluginMessageListener;
  * <p>{@link #listServers()} / {@link #listGroups()} are atomic volatile reads. Panel I/O runs on
  * {@link AeroIo}, never on the game thread.
  */
-public final class BukkitFleetService implements AeroFleetService, PluginMessageListener {
+final class BukkitFleetService implements AeroFleetService, PluginMessageListener {
 
     private static final String BUNGEE_CHANNEL = "BungeeCord";
     private static final String DEFAULT_KICK_MESSAGE = ChatColor.YELLOW + "Kicked by Aelion Aero.";
+    private static final int MAX_KICK_REASON_LENGTH = 512;
     private static final long SYNC_CALL_TIMEOUT_SECONDS = 5L;
 
     private final JavaPlugin plugin;
@@ -53,8 +54,9 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
     private final AeroIo aeroIo;
     private final LocalServerState localState;
     private final Consumer<FleetSnapshot> bukkitEventBridge;
+    private final AeroFleetService publicFacade;
 
-    public BukkitFleetService(
+    BukkitFleetService(
             JavaPlugin plugin,
             AtomicReference<AeroConfig> configRef,
             Supplier<PanelHttp> panelHttp,
@@ -63,7 +65,7 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         this(plugin, configRef, panelHttp, aeroIo, new LocalServerState());
     }
 
-    public BukkitFleetService(
+    BukkitFleetService(
             JavaPlugin plugin,
             AtomicReference<AeroConfig> configRef,
             Supplier<PanelHttp> panelHttp,
@@ -97,6 +99,16 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
                 },
                 BukkitFleetService::resolvePluginName,
                 (message, thrown) -> logger.log(Level.WARNING, message));
+        this.publicFacade = new PublicFacade(this);
+    }
+
+    /**
+     * Returns a non-lifecycle {@link AeroFleetService} facade suitable for registration in Bukkit's
+     * global {@code ServicesManager} without exposing {@code start()}, {@code stop()},
+     * {@code lastError()}, or internal handles to third-party plugins.
+     */
+    AeroFleetService publicFacade() {
+        return publicFacade;
     }
 
     private static String resolvePluginName(Class<?> callerClass) {
@@ -123,14 +135,16 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         return null;
     }
 
-    public void start() {
+    void start() {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitFleetService.start");
         plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
         plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, BUNGEE_CHANNEL, this);
         cache.addListener(bukkitEventBridge);
         cache.start(aeroIo);
     }
 
-    public void stop() {
+    void stop() {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitFleetService.stop");
         cache.removeListener(bukkitEventBridge);
         cache.stop();
         plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
@@ -179,7 +193,8 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         }
     }
 
-    public String lastError() {
+    String lastError() {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitFleetService.lastError");
         return cache.lastError();
     }
 
@@ -220,7 +235,7 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         if (playerId == null) {
             return false;
         }
-        final String reason = Strings.isBlank(message) ? DEFAULT_KICK_MESSAGE : message;
+        final String reason = sanitizeKickReason(message);
         if (Bukkit.isPrimaryThread()) {
             return kickNow(playerId, reason);
         }
@@ -240,6 +255,14 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
             logger.log(Level.WARNING, "Failed to kick player " + playerId, e);
             return false;
         }
+    }
+
+    static String sanitizeKickReason(String message) {
+        if (Strings.isBlank(message)) {
+            return DEFAULT_KICK_MESSAGE;
+        }
+        String sanitized = Strings.sanitizeMessage(message, MAX_KICK_REASON_LENGTH, false);
+        return Strings.isBlank(sanitized) ? DEFAULT_KICK_MESSAGE : sanitized;
     }
 
     private static boolean kickNow(UUID playerId, String reason) {
@@ -381,5 +404,112 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] message) {
         // Outgoing Connect only; ignore replies.
+    }
+
+    /**
+     * Strictly narrow {@link AeroFleetService} wrapper registered in Bukkit's {@code ServicesManager}.
+     * Exposes ONLY the public {@link AeroFleetService} contract with zero lifecycle methods.
+     */
+    private static final class PublicFacade implements AeroFleetService {
+        private final BukkitFleetService delegate;
+
+        private PublicFacade(BukkitFleetService delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public boolean isConfigured() {
+            return delegate.isConfigured();
+        }
+
+        @Override
+        public void refresh() {
+            delegate.refresh();
+        }
+
+        @Override
+        public List<FleetServerSnapshot> listServers() {
+            return delegate.listServers();
+        }
+
+        @Override
+        public List<FleetGroupSnapshot> listGroups() {
+            return delegate.listGroups();
+        }
+
+        @Override
+        public boolean connectPlayer(UUID playerId, String proxyServerName) {
+            return delegate.connectPlayer(playerId, proxyServerName);
+        }
+
+        @Override
+        public boolean kickPlayer(UUID playerId, String message) {
+            return delegate.kickPlayer(playerId, message);
+        }
+
+        @Override
+        public boolean transferToServer(UUID playerId, String serverIdOrName) {
+            return delegate.transferToServer(playerId, serverIdOrName);
+        }
+
+        @Override
+        public boolean transferToGroup(UUID playerId, String groupIdOrName) {
+            return delegate.transferToGroup(playerId, groupIdOrName);
+        }
+
+        @Override
+        public FleetSnapshot snapshot() {
+            return delegate.snapshot();
+        }
+
+        @Override
+        public void addFleetListener(Consumer<FleetSnapshot> listener) {
+            delegate.addFleetListener(listener);
+        }
+
+        @Override
+        public void removeFleetListener(Consumer<FleetSnapshot> listener) {
+            delegate.removeFleetListener(listener);
+        }
+
+        @Override
+        public void setLocalJoinable(boolean joinable) {
+            delegate.setLocalJoinable(joinable);
+        }
+
+        @Override
+        public void clearLocalJoinable() {
+            delegate.clearLocalJoinable();
+        }
+
+        @Override
+        public Boolean getLocalJoinable() {
+            return delegate.getLocalJoinable();
+        }
+
+        @Override
+        public void setLocalState(String state) {
+            delegate.setLocalState(state);
+        }
+
+        @Override
+        public void clearLocalState() {
+            delegate.clearLocalState();
+        }
+
+        @Override
+        public String getLocalState() {
+            return delegate.getLocalState();
+        }
+
+        @Override
+        public void updateGameState(String gameState, boolean joinable, String gameGroup, String mapName) {
+            delegate.updateGameState(gameState, joinable, gameGroup, mapName);
+        }
+
+        @Override
+        public void updateGameState(String gameState, boolean joinable, String mapName) {
+            delegate.updateGameState(gameState, joinable, mapName);
+        }
     }
 }

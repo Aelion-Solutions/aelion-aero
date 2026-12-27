@@ -1,6 +1,7 @@
 package com.aelion.aero.velocity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -124,6 +125,41 @@ class VelocityShutdownMessagesTest {
         assertNoInteractiveStyle(disconnectedWith.get());
         String plain = PlainTextComponentSerializer.plainText().serialize(disconnectedWith.get());
         assertTrue(plain.contains("Network Restarting"));
+    }
+
+    @Test
+    void trailingBackslashBeforePlaceholderRendersLiteralTextWithoutStylingAndDeepNestingIsSafe() {
+        String mini = com.aelion.aero.common.control.ShutdownMessageFormatter.formatMiniMessage(
+                "Err \\<reason>", "s1", "l1", "<red><obfuscated>SPOOF", "Net");
+        Component comp = VelocityBroadcastDispatcher.deserializeSafeMiniMessage(mini);
+        String plain = PlainTextComponentSerializer.plainText().serialize(comp);
+        assertTrue(plain.contains("<red><obfuscated>SPOOF"),
+                "Untrusted tags after trailing backslash must render as literal text, got: " + plain);
+        assertNoColorOrObfuscation(comp);
+
+        // 250 deeply nested gradient tags must parse quickly without StackOverflowError
+        StringBuilder nested = new StringBuilder();
+        for (int i = 0; i < 250; i++) {
+            nested.append("<gradient:red:blue>");
+        }
+        nested.append("Safe");
+        for (int i = 0; i < 250; i++) {
+            nested.append("</gradient>");
+        }
+        long startNs = System.nanoTime();
+        Component parsed = VelocityBroadcastDispatcher.parse(nested.toString());
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        assertTrue(elapsedMs < 500L, "Deeply nested MiniMessage parse must complete rapidly");
+        assertEquals("Safe", PlainTextComponentSerializer.plainText().serialize(parsed));
+    }
+
+    private static void assertNoColorOrObfuscation(Component component) {
+        assertNull(component.color(), "Injected color tag must not be active");
+        assertFalse(component.hasDecoration(net.kyori.adventure.text.format.TextDecoration.OBFUSCATED),
+                "Injected obfuscated decoration must not be active");
+        for (Component child : component.children()) {
+            assertNoColorOrObfuscation(child);
+        }
     }
 
     @Test

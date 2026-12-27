@@ -35,6 +35,8 @@ import java.util.logging.Logger;
 public final class SelfStatusReporter {
 
     static final long DEFAULT_DEBOUNCE_MS = 50L;
+    static final int DEBOUNCE_BURST_CAPACITY = 3;
+    static final long SUSTAINED_MIN_INTERVAL_MS = 500L;
     private static final long PERIOD_MS = 3_000L;
     private static final long HEARTBEAT_INTERVAL_MS = 30_000L;
     private static final long MAX_BACKOFF_MS = 30_000L;
@@ -51,6 +53,9 @@ public final class SelfStatusReporter {
     private final AeroIo aeroIo;
     private final Logger logger;
     private final long debounceMs;
+    private final Object rateLimitLock = new Object();
+    private int burstTokens = DEBOUNCE_BURST_CAPACITY;
+    private long lastTokenRefillMs = System.currentTimeMillis();
 
     private final AtomicBoolean pushInFlight = new AtomicBoolean(false);
     private final AtomicBoolean debouncedScheduled = new AtomicBoolean(false);
@@ -176,8 +181,10 @@ public final class SelfStatusReporter {
     /**
      * Trigger a coalesced/debounced early status push (e.g., when a plugin updates
      * {@code localState} or {@code localJoinable}). Multiple rapid calls coalesce into a single
-     * HTTP POST within {@link #debounceMs} milliseconds, while still honoring exponential backoff
-     * during Panel outages so rapid state flips cannot flood {@code self/status}.
+     * HTTP POST within {@link #debounceMs} milliseconds for short bursts (up to
+     * {@value #DEBOUNCE_BURST_CAPACITY} transitions), then throttle sustained updates to at most
+     * one push per {@value #SUSTAINED_MIN_INTERVAL_MS}ms while still honoring exponential backoff
+     * during Panel outages.
      */
     void triggerDebounced() {
         if (aeroIo == null) {
@@ -189,6 +196,7 @@ public final class SelfStatusReporter {
         if (!debouncedScheduled.compareAndSet(false, true)) {
             return;
         }
+        long delayMs = computeDebouncedDelayMs();
         try {
             ScheduledFuture<?> future = aeroIo.executor().schedule(new Runnable() {
                 @Override
@@ -196,10 +204,34 @@ public final class SelfStatusReporter {
                     debouncedScheduled.set(false);
                     schedulePush(true, false);
                 }
-            }, debounceMs, TimeUnit.MILLISECONDS);
+            }, delayMs, TimeUnit.MILLISECONDS);
             debounceTaskRef.set(future);
         } catch (RuntimeException ignored) {
             debouncedScheduled.set(false);
+        }
+    }
+
+    private long computeDebouncedDelayMs() {
+        long now = System.currentTimeMillis();
+        synchronized (rateLimitLock) {
+            long elapsed = Math.max(0L, now - lastTokenRefillMs);
+            if (elapsed >= SUSTAINED_MIN_INTERVAL_MS) {
+                long refilled = elapsed / SUSTAINED_MIN_INTERVAL_MS;
+                burstTokens = (int) Math.min(DEBOUNCE_BURST_CAPACITY, burstTokens + refilled);
+                lastTokenRefillMs = (burstTokens >= DEBOUNCE_BURST_CAPACITY)
+                        ? now
+                        : lastTokenRefillMs + (refilled * SUSTAINED_MIN_INTERVAL_MS);
+            }
+            if (burstTokens > 0) {
+                burstTokens--;
+                if (burstTokens == DEBOUNCE_BURST_CAPACITY - 1) {
+                    lastTokenRefillMs = now;
+                }
+                return debounceMs;
+            }
+            long waitUntilRefill = Math.max(0L, (lastTokenRefillMs + SUSTAINED_MIN_INTERVAL_MS) - now);
+            lastTokenRefillMs += SUSTAINED_MIN_INTERVAL_MS;
+            return Math.max(debounceMs, waitUntilRefill);
         }
     }
 

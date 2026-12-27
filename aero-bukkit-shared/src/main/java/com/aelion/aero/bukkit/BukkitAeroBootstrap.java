@@ -47,7 +47,7 @@ public final class BukkitAeroBootstrap {
 
     private final JavaPlugin plugin;
     private final AtomicReference<AeroConfig> configRef =
-            new AtomicReference<>(AeroConfig.empty());
+            new AtomicReference<>(AeroConfig.failClosed());
     private final Object httpLock = new Object();
     private final AtomicBoolean ready = new AtomicBoolean(false);
     private volatile boolean disabled;
@@ -80,7 +80,12 @@ public final class BukkitAeroBootstrap {
         return configRef.get();
     }
 
-    public BukkitFleetService fleetService() {
+    public AeroFleetService fleetService() {
+        BukkitFleetService svc = fleetService;
+        return svc == null ? null : svc.publicFacade();
+    }
+
+    BukkitFleetService bukkitFleetService() {
         return fleetService;
     }
 
@@ -156,7 +161,7 @@ public final class BukkitAeroBootstrap {
         fleetService.start();
         plugin.getServer().getServicesManager().register(
                 AeroFleetService.class,
-                fleetService,
+                fleetService.publicFacade(),
                 plugin,
                 ServicePriority.Highest);
         motdTracker = new MotdTracker(plugin);
@@ -164,7 +169,7 @@ public final class BukkitAeroBootstrap {
         drainManager = new BukkitDrainManager(
                 plugin,
                 configRef,
-                this::fleetService,
+                this::bukkitFleetService,
                 () -> {
                     SelfStatusReporter reporter = selfStatusReporter;
                     if (reporter != null) {
@@ -174,7 +179,7 @@ public final class BukkitAeroBootstrap {
         shutdownMessageHandler = new BukkitShutdownMessageHandler(
                 plugin,
                 configRef,
-                this::fleetService,
+                this::bukkitFleetService,
                 () -> drainManager != null && drainManager.isDraining());
         drainManager.setShutdownMessageHandler(shutdownMessageHandler);
         selfStatusReporter = new SelfStatusReporter(
@@ -268,25 +273,13 @@ public final class BukkitAeroBootstrap {
             plugin.reloadConfig();
         } catch (Exception e) {
             plugin.getLogger().log(Level.SEVERE,
-                    "Failed to load Aero config: " + Strings.sanitizeForLog(e.getMessage(), 256));
-            AeroConfig fallback = BukkitConfigBridge.fromBukkitMerged(
+                    "Failed to load Aero config (enforcing fail-closed API whitelist): "
+                            + Strings.sanitizeForLog(e.getMessage(), 256));
+            // Never fall back to unbounded plugin.getConfig() or disable api.whitelist on parse failure.
+            AeroConfig fallback = AeroConfigLoader.loadFailClosedFallback(
                     plugin.getDataFolder().toPath(),
-                    plugin.getConfig());
-            // Never silently weaken an already-enabled API whitelist on a reload parse error.
-            if (isReload
-                    && previous != null
-                    && previous.apiWhitelist().enabled()
-                    && !fallback.apiWhitelist().enabled()) {
-                fallback = new AeroConfig(
-                        fallback.panelUrl(),
-                        fallback.serverId(),
-                        fallback.token(),
-                        fallback.panelInsecureSsl(),
-                        fallback.control(),
-                        previous.apiWhitelist(),
-                        fallback.joinQueue(),
-                        fallback.shutdownMessages());
-            }
+                    previous,
+                    isReload);
             configRef.set(fallback);
         }
     }
@@ -339,7 +332,7 @@ public final class BukkitAeroBootstrap {
             controlHttpServer = new BukkitControlHttpServer(
                     plugin,
                     configRef,
-                    this::fleetService,
+                    this::bukkitFleetService,
                     this::panelClient,
                     roster,
                     telemetryCollector,

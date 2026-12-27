@@ -28,6 +28,9 @@ public final class ApiWhitelistGuard {
     private static final StackWalkerBridge STACK_WALKER = StackWalkerBridge.tryCreate();
     private static final ClassLoader AERO_CLASS_LOADER = ApiWhitelistGuard.class.getClassLoader();
     private static final ClassLoader PLATFORM_CLASS_LOADER = resolvePlatformClassLoader();
+    private static final ClassLoader SYSTEM_CLASS_LOADER = resolveSystemClassLoader();
+    private static final boolean RUNNING_ON_SYSTEM_CLASSPATH =
+            AERO_CLASS_LOADER != null && AERO_CLASS_LOADER == SYSTEM_CLASS_LOADER;
 
     private final Supplier<ApiWhitelistConfig> configSupplier;
     private final Function<Class<?>, String> pluginNameResolver;
@@ -247,38 +250,48 @@ public final class ApiWhitelistGuard {
 
     private static CallerChain resolveCallerChainFromThrowable() {
         try {
-            StackTraceElement[] trace = new Throwable().getStackTrace();
-            if (trace == null || trace.length == 0) {
-                return CallerChain.EMPTY;
-            }
-            List<CallerFrame> frames = new ArrayList<CallerFrame>();
-            boolean allInternal = true;
-            boolean sawVerifiedService = false;
-            for (StackTraceElement element : trace) {
-                String name = element.getClassName();
-                if (isAeroServiceOriginFrame(name)) {
-                    Class<?> origin = tryLoadFromAeroLoader(name);
-                    if (origin != null && origin.getClassLoader() == AERO_CLASS_LOADER) {
-                        sawVerifiedService = true;
-                    }
-                }
-                if (shouldSkipPlumbingFrame(name)) {
-                    continue;
-                }
-                Class<?> resolved = tryLoadFromAeroLoader(name);
-                boolean genuine = isGenuineInternalAeroClass(resolved);
-                if (!genuine) {
-                    allInternal = false;
-                }
-                frames.add(new CallerFrame(resolved, name, genuine));
-            }
-            if (frames.isEmpty()) {
-                return new CallerChain(Collections.<CallerFrame>emptyList(), false, sawVerifiedService);
-            }
-            return new CallerChain(frames, allInternal, sawVerifiedService);
+            return resolveCallerChainFromTrace(new Throwable().getStackTrace());
         } catch (Throwable ignored) {
             return CallerChain.EMPTY;
         }
+    }
+
+    /**
+     * Java 8 stack-trace fallback (also directly testable on Java 9+).
+     * Never skips a frame by raw package/class name alone: every skipped plumbing frame MUST be
+     * resolved via {@link #AERO_CLASS_LOADER} and pass {@link #isTrustedPlumbingFrame(Class)}.
+     */
+    static CallerChain resolveCallerChainFromTrace(StackTraceElement[] trace) {
+        if (trace == null || trace.length == 0) {
+            return CallerChain.EMPTY;
+        }
+        List<CallerFrame> frames = new ArrayList<CallerFrame>();
+        boolean allInternal = true;
+        boolean sawVerifiedService = false;
+        for (StackTraceElement element : trace) {
+            if (element == null) {
+                continue;
+            }
+            String name = element.getClassName();
+            Class<?> resolved = tryLoadFromAeroLoader(name);
+            if (resolved != null
+                    && resolved.getClassLoader() == AERO_CLASS_LOADER
+                    && isAeroServiceOriginFrame(name)) {
+                sawVerifiedService = true;
+            }
+            if (resolved != null && isTrustedPlumbingFrame(resolved)) {
+                continue;
+            }
+            boolean genuine = isGenuineInternalAeroClass(resolved);
+            if (!genuine) {
+                allInternal = false;
+            }
+            frames.add(new CallerFrame(resolved, name, genuine));
+        }
+        if (frames.isEmpty()) {
+            return new CallerChain(Collections.<CallerFrame>emptyList(), false, sawVerifiedService);
+        }
+        return new CallerChain(frames, allInternal, sawVerifiedService);
     }
 
     private static Class<?> tryLoadFromAeroLoader(String name) {
@@ -345,24 +358,36 @@ public final class ApiWhitelistGuard {
         if (isPlatformRuntimePackage(className)) {
             return isSameOrAncestorLoader(AERO_CLASS_LOADER, loader);
         }
-        // Test-runner frames (JUnit / Gradle worker) are skipped only when loaded by the test
-        // harness classloader itself, never by a third-party plugin classloader.
+        // Test-runner frames are skipped ONLY when Aero itself is loaded on the JVM system
+        // classpath (unit tests), NEVER in production plugin ClassLoaders. Even during unit tests,
+        // arbitrary child URLClassLoaders defining org.junit.* are rejected; Gradle worker
+        // implementation frames are skipped only when rooted in a genuine Gradle worker loader.
         if (isTestRunnerPackage(className)) {
-            return isSameOrAncestorLoader(AERO_CLASS_LOADER, loader)
-                    || isTestHarnessClassLoader(loader);
+            if (!RUNNING_ON_SYSTEM_CLASSPATH) {
+                return false;
+            }
+            if (isSameOrAncestorLoader(AERO_CLASS_LOADER, loader)) {
+                return true;
+            }
+            return isGradleWorkerPackage(className) && isGenuineGradleWorkerLoader(loader);
         }
         return false;
     }
 
-    private static boolean isTestHarnessClassLoader(ClassLoader loader) {
-        if (loader == null) {
-            return true;
+    private static boolean isGradleWorkerPackage(String className) {
+        return className.startsWith("org.gradle.") || className.startsWith("worker.org.gradle.");
+    }
+
+    private static boolean isGenuineGradleWorkerLoader(ClassLoader loader) {
+        ClassLoader cur = loader;
+        while (cur != null) {
+            String name = cur.getClass().getName();
+            if (name.startsWith("org.gradle.") || name.startsWith("worker.org.gradle.")) {
+                return true;
+            }
+            cur = cur.getParent();
         }
-        if (loader.getClass() == java.net.URLClassLoader.class) {
-            return true;
-        }
-        String loaderName = loader.getClass().getName();
-        return loaderName.startsWith("org.gradle.") || loaderName.startsWith("worker.org.gradle.");
+        return false;
     }
 
     static boolean shouldSkipPlumbingFrame(String className) {
@@ -448,6 +473,14 @@ public final class ApiWhitelistGuard {
         }
     }
 
+    private static ClassLoader resolveSystemClassLoader() {
+        try {
+            return ClassLoader.getSystemClassLoader();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     static boolean shouldSkipFrame(String className) {
         if (className == null || className.isEmpty()) {
             return true;
@@ -461,7 +494,7 @@ public final class ApiWhitelistGuard {
         return "plugin='" + p + "' class='" + c + "'";
     }
 
-    private static final class CallerFrame {
+    static final class CallerFrame {
         final Class<?> callerClass;
         final String className;
         final boolean genuineInternalAero;
@@ -473,7 +506,7 @@ public final class ApiWhitelistGuard {
         }
     }
 
-    private static final class CallerChain {
+    static final class CallerChain {
         static final CallerChain EMPTY = new CallerChain(Collections.<CallerFrame>emptyList(), false, false);
 
         final List<CallerFrame> callers;

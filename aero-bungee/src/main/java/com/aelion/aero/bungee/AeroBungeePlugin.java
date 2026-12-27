@@ -14,6 +14,7 @@ import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.util.Strings;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
@@ -35,7 +36,7 @@ public final class AeroBungeePlugin extends Plugin {
 
     private final Object httpLock = new Object();
 
-    private volatile AeroConfig aeroConfig = AeroConfig.empty();
+    private volatile AeroConfig aeroConfig = AeroConfig.failClosed();
     private volatile PanelHttp panelHttp;
     private volatile boolean closed;
     private volatile AeroIo aeroIo;
@@ -86,7 +87,9 @@ public final class AeroBungeePlugin extends Plugin {
         try {
             reloadAeroConfig();
         } catch (Exception e) {
-            getLogger().severe("Failed to load Aero config: " + e.getMessage());
+            getLogger().severe("Failed to load Aero config (enforcing fail-closed API whitelist): "
+                    + Strings.sanitizeForLog(e.getMessage(), 256));
+            aeroConfig = AeroConfigLoader.loadFailClosedFallback(getDataFolder().toPath(), null, false);
         }
         fleetService.start();
         joinQueueTickTask = getProxy().getScheduler().schedule(this, () -> {
@@ -221,7 +224,8 @@ public final class AeroBungeePlugin extends Plugin {
         public void sendActionBar(UUID playerId, String text) {
             ProxiedPlayer player = getProxy().getPlayer(playerId);
             if (player != null) {
-                player.sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacy("§e" + text));
+                player.sendMessage(ChatMessageType.ACTION_BAR,
+                        BungeeBroadcastDispatcher.fromLegacyVisualOnly("§e" + text));
             }
         }
 
@@ -229,7 +233,7 @@ public final class AeroBungeePlugin extends Plugin {
         public void sendChat(UUID playerId, String legacyText) {
             ProxiedPlayer player = getProxy().getPlayer(playerId);
             if (player != null) {
-                player.sendMessage(TextComponent.fromLegacy(legacyText));
+                player.sendMessage(BungeeBroadcastDispatcher.fromLegacyVisualOnly(legacyText));
             }
         }
 

@@ -14,6 +14,7 @@ import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.util.Strings;
 import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
@@ -55,7 +56,7 @@ public final class AeroVelocityPlugin {
     private final Path dataDirectory;
     private final Object httpLock = new Object();
 
-    private volatile AeroConfig aeroConfig = AeroConfig.empty();
+    private volatile AeroConfig aeroConfig = AeroConfig.failClosed();
     private volatile PanelHttp panelHttp;
     private volatile boolean closed;
     private volatile AeroIo aeroIo;
@@ -117,7 +118,9 @@ public final class AeroVelocityPlugin {
         try {
             reloadAeroConfig();
         } catch (Exception e) {
-            logger.error("Failed to load Aero config", e);
+            logger.error("Failed to load Aero config (enforcing fail-closed API whitelist): {}",
+                    Strings.sanitizeForLog(e.getMessage(), 256));
+            aeroConfig = AeroConfigLoader.loadFailClosedFallback(dataDirectory, null, false);
         }
         fleetService.start();
         joinQueueTickTask = proxy.getScheduler().buildTask(this, () -> {

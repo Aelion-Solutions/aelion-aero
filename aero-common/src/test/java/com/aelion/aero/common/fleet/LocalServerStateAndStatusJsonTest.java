@@ -146,4 +146,14 @@ class LocalServerStateAndStatusJsonTest {
         assertTrue(json.contains("\"gameGroup\":\"skywars-solo\""));
         assertTrue(json.contains("\"mapName\":\"Sky Island\""));
     }
+
+    @Test
+    void normalizeMetadataStripsTrailingSectionSignAndMiniMessageDelimiters() {
+        assertEquals("Desert", LocalServerState.normalizeMetadata("Desert§", 64));
+        assertEquals("Map", LocalServerState.normalizeMetadata("§§cMap§", 64));
+        assertNull(LocalServerState.normalizeMetadata("§", 64));
+        String noTags = LocalServerState.normalizeMetadata("<click:run_command:/op>Arena</click>", 64);
+        assertFalse(noTags.contains("<"));
+        assertFalse(noTags.contains(">"));
+    }
 }

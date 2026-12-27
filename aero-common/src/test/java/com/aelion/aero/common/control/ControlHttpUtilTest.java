@@ -104,4 +104,73 @@ class ControlHttpUtilTest {
                 new com.aelion.aero.common.config.AeroConfig.ControlConfig(true, "127.0.0.1", 25580, "");
         assertThrows(java.io.IOException.class, () -> ControlHttpUtil.resolveLoopbackBindAddress(emptyToken));
     }
+
+    @Test
+    void multiHeaderOriginAndHostValidationRejectsDuplicatesAndBlanks() {
+        // Blank first Origin followed by attacker Origin must be rejected
+        assertTrue(ControlHttpUtil.hasAnyOriginHeader(java.util.Arrays.asList("", "https://evil.example")));
+        assertTrue(ControlHttpUtil.hasAnyOriginHeader(java.util.Collections.singletonList("")));
+        assertFalse(ControlHttpUtil.hasAnyOriginHeader(null));
+        assertFalse(ControlHttpUtil.hasAnyOriginHeader(java.util.Collections.<String>emptyList()));
+
+        // Duplicate Host headers must be rejected even if first is loopback
+        assertTrue(ControlHttpUtil.isValidSingleLoopbackHostHeader(
+                java.util.Collections.singletonList("127.0.0.1:25580"), 25580));
+        assertFalse(ControlHttpUtil.isValidSingleLoopbackHostHeader(
+                java.util.Arrays.asList("127.0.0.1:25580", "evil.example"), 25580));
+        assertFalse(ControlHttpUtil.isValidSingleLoopbackHostHeader(
+                java.util.Collections.<String>emptyList(), 25580));
+        assertFalse(ControlHttpUtil.isValidSingleLoopbackHostHeader(null, 25580));
+    }
+
+    @Test
+    void controlExecutorSaturationDoesNotThrowRejectedExecutionException() throws Exception {
+        java.util.List<String> warnings = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        ExecutorService exec = ControlHttpUtil.newControlExecutor(warnings::add);
+        java.util.concurrent.CountDownLatch blockWorkers = new java.util.concurrent.CountDownLatch(1);
+        try {
+            // Saturate 8 workers + 64 queue slots + 48 overflow tasks -> must NEVER throw
+            for (int i = 0; i < 120; i++) {
+                exec.execute(() -> {
+                    try {
+                        blockWorkers.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            assertFalse(warnings.isEmpty(), "Expected rate-limited saturation warning");
+        } finally {
+            blockWorkers.countDown();
+            exec.shutdownNow();
+        }
+    }
+
+    @Test
+    void parseBackendAddressAvoidsBlockingDnsAndValidatesHostSyntax() {
+        java.net.InetSocketAddress ipv4 = ControlHttpUtil.parseBackendAddress("127.0.0.1:25565");
+        assertTrue(ipv4 != null && !ipv4.isUnresolved() && ipv4.getPort() == 25565);
+
+        java.net.InetSocketAddress ipv6 = ControlHttpUtil.parseBackendAddress("[::1]:25566");
+        assertTrue(ipv6 != null && !ipv6.isUnresolved() && ipv6.getPort() == 25566);
+
+        // 50 unresolvable hostnames must parse instantaneously as unresolved without OS DNS calls
+        long startNs = System.nanoTime();
+        for (int i = 0; i < 50; i++) {
+            java.net.InetSocketAddress unresolved =
+                    ControlHttpUtil.parseBackendAddress("nonexistent-" + i + ".invalid:25565");
+            assertTrue(unresolved != null && unresolved.isUnresolved());
+            assertEquals("nonexistent-" + i + ".invalid", unresolved.getHostString());
+        }
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        assertTrue(elapsedMs < 1_000L, "parseBackendAddress must never block on OS DNS, took " + elapsedMs + "ms");
+
+        // Malformed hostnames & invalid IPv4/IPv6 rejected
+        assertTrue(ControlHttpUtil.parseBackendAddress("999.999.999.999:25565") == null);
+        assertTrue(ControlHttpUtil.parseBackendAddress("-bad.host:25565") == null);
+        assertTrue(ControlHttpUtil.parseBackendAddress("a..b:25565") == null);
+        assertTrue(ControlHttpUtil.parseBackendAddress("[not-ipv6]:25565") == null);
+        assertTrue(ControlHttpUtil.parseBackendAddress("127.0.0.1:0") == null);
+        assertTrue(ControlHttpUtil.parseBackendAddress("127.0.0.1:70000") == null);
+    }
 }

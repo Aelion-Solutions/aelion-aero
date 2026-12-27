@@ -1,5 +1,7 @@
 package com.aelion.aero.common.config;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
@@ -35,6 +37,7 @@ public final class ConfigMigrator {
         loaderOptions.setCodePointLimit((int) AeroConfigLoader.MAX_CONFIG_FILE_BYTES);
         YAMLFactory factory = YAMLFactory.builder()
                 .loaderOptions(loaderOptions)
+                .disable(StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION)
                 .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
                 .build();
         return new ObjectMapper(factory);
@@ -225,6 +228,8 @@ public final class ConfigMigrator {
         try (InputStream in = Files.newInputStream(path)) {
             Map<String, Object> root = YAML.readValue(in, Map.class);
             return root == null ? new LinkedHashMap<>() : new LinkedHashMap<>(root);
+        } catch (JsonProcessingException e) {
+            throw AeroConfigLoader.sanitizedYamlParseException("config.yml", e);
         }
     }
 
@@ -237,6 +242,8 @@ public final class ConfigMigrator {
             }
             Map<String, Object> root = YAML.readValue(in, Map.class);
             return root == null ? new LinkedHashMap<>() : new LinkedHashMap<>(root);
+        } catch (JsonProcessingException e) {
+            throw AeroConfigLoader.sanitizedYamlParseException(resourceName, e);
         }
     }
 

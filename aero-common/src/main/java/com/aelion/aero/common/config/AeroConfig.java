@@ -1,6 +1,7 @@
 package com.aelion.aero.common.config;
 
 import com.aelion.aero.common.ControlApi;
+import com.aelion.aero.common.control.ShutdownMessageFormatter;
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -122,6 +123,23 @@ public final class AeroConfig {
                 false,
                 ControlConfig.disabled(),
                 ApiWhitelistConfig.disabled(),
+                JoinQueueConfig.defaults(),
+                ShutdownMessagesConfig.defaults());
+    }
+
+    /**
+     * Fail-closed fallback configuration used when {@code config.yml} fails to parse on startup.
+     * Enables {@code api.whitelist} in {@code ENFORCE} mode with empty allowlists so no external
+     * plugin can call {@code AeroFleetService} until the broken configuration is fixed.
+     */
+    public static AeroConfig failClosed() {
+        return new AeroConfig(
+                "",
+                "",
+                "",
+                false,
+                ControlConfig.disabled(),
+                ApiWhitelistConfig.failClosed(),
                 JoinQueueConfig.defaults(),
                 ShutdownMessagesConfig.defaults());
     }
@@ -381,6 +399,20 @@ public final class AeroConfig {
             );
         }
 
+        /**
+         * Fail-closed whitelist denying all external plugin callers while permitting genuine
+         * internal Aero calls.
+         */
+        public static ApiWhitelistConfig failClosed() {
+            return new ApiWhitelistConfig(
+                    true,
+                    Mode.ENFORCE,
+                    false,
+                    Collections.<String>emptyList(),
+                    Collections.<String>emptyList()
+            );
+        }
+
         public boolean enabled() {
             return enabled;
         }
@@ -611,11 +643,28 @@ public final class AeroConfig {
         ) {
             this.enabled = enabled;
             this.preserveCustomReasons = preserveCustomReasons;
-            this.networkName = Strings.isBlank(networkName) ? DEFAULT_NETWORK_NAME : networkName.trim();
-            this.proxyShutdown = proxyShutdown == null ? "" : proxyShutdown.trim();
-            this.backendRescuedChat = backendRescuedChat == null ? "" : backendRescuedChat.trim();
-            this.backendNoLobby = backendNoLobby == null ? "" : backendNoLobby.trim();
-            this.maintenanceDrain = maintenanceDrain == null ? "" : maintenanceDrain.trim();
+            this.networkName = Strings.isBlank(networkName)
+                    ? DEFAULT_NETWORK_NAME
+                    : capLength(networkName.trim(), ShutdownMessageFormatter.MAX_PLACEHOLDER_LENGTH);
+            this.proxyShutdown = capLength(
+                    proxyShutdown == null ? "" : proxyShutdown.trim(),
+                    ShutdownMessageFormatter.MAX_TEMPLATE_LENGTH);
+            this.backendRescuedChat = capLength(
+                    backendRescuedChat == null ? "" : backendRescuedChat.trim(),
+                    ShutdownMessageFormatter.MAX_TEMPLATE_LENGTH);
+            this.backendNoLobby = capLength(
+                    backendNoLobby == null ? "" : backendNoLobby.trim(),
+                    ShutdownMessageFormatter.MAX_TEMPLATE_LENGTH);
+            this.maintenanceDrain = capLength(
+                    maintenanceDrain == null ? "" : maintenanceDrain.trim(),
+                    ShutdownMessageFormatter.MAX_TEMPLATE_LENGTH);
+        }
+
+        private static String capLength(String value, int maxLen) {
+            if (value == null || value.length() <= maxLen) {
+                return value == null ? "" : value;
+            }
+            return value.substring(0, maxLen);
         }
 
         public static ShutdownMessagesConfig defaults() {

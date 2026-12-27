@@ -5,6 +5,7 @@ import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ConnectionTactics;
+import com.aelion.aero.common.control.ControlHttpUtil;
 import com.aelion.aero.common.util.Strings;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
@@ -572,62 +573,8 @@ final class BackendRegistryService {
         return name.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_\\-]", "");
     }
 
-    private static InetSocketAddress parseAddress(String address) {
-        if (address == null || address.isBlank()) {
-            return null;
-        }
-        String trimmed = address.trim();
-        int colon = trimmed.lastIndexOf(':');
-        if (colon <= 0 || colon == trimmed.length() - 1) {
-            return null;
-        }
-        String host = trimmed.substring(0, colon);
-        if (!isValidHost(host)) {
-            return null;
-        }
-        String unbracketed = (host.startsWith("[") && host.endsWith("]"))
-                ? host.substring(1, host.length() - 1)
-                : host;
-        try {
-            int port = Integer.parseInt(trimmed.substring(colon + 1));
-            if (port <= 0 || port > 65535) {
-                return null;
-            }
-            return new InetSocketAddress(unbracketed, port);
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    private static boolean isValidHost(String host) {
-        if (host == null || host.isEmpty() || host.length() > MAX_HOST_LENGTH) {
-            return false;
-        }
-        if (host.startsWith("[") && host.endsWith("]")) {
-            String inner = host.substring(1, host.length() - 1);
-            if (inner.isEmpty()) {
-                return false;
-            }
-            for (int i = 0; i < inner.length(); i++) {
-                char c = inner.charAt(i);
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':')) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        for (int i = 0; i < host.length(); i++) {
-            char c = host.charAt(i);
-            boolean ok = (c >= 'a' && c <= 'z')
-                    || (c >= 'A' && c <= 'Z')
-                    || (c >= '0' && c <= '9')
-                    || c == '.'
-                    || c == '-';
-            if (!ok) {
-                return false;
-            }
-        }
-        return !host.startsWith("-") && !host.endsWith("-") && !host.startsWith(".") && !host.endsWith(".");
+    static InetSocketAddress parseAddress(String address) {
+        return ControlHttpUtil.parseBackendAddress(address);
     }
 
     private record ParsedBackend(BackendEntry entry, InetSocketAddress address) {
