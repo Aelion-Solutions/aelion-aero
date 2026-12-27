@@ -244,4 +244,57 @@ public interface AeroFleetService {
     default void updateGameState(String gameState, boolean joinable, String mapName) {
         updateGameState(gameState, joinable, null, mapName);
     }
+
+    /**
+     * Mark a configured startup readiness signal as satisfied for this backend server.
+     *
+     * <p>When the startup readiness gate is enabled and waiting on {@code requireSignals},
+     * calling this method clears the named signal. Once server boot completes with all required
+     * plugins enabled and all required signals satisfied, the server transitions to {@code READY}
+     * and begins accepting player joins. Calling this after the gate has already entered
+     * {@code FAILED} has no effect.
+     *
+     * <p>On proxy implementations (Velocity / BungeeCord), this method enforces
+     * {@code api.whitelist} and performs a safe no-op.
+     *
+     * @param signal configured readiness signal name (trimmed, non-blank)
+     */
+    default void markReady(String signal) {
+    }
+
+    /**
+     * Immediately and irreversibly fail the startup readiness gate for this backend server.
+     *
+     * <p>Transitions the readiness gate to {@code FAILED} with the given reason, marks the server
+     * unjoinable, pushes status to the panel, and executes the configured failure action
+     * ({@code shutdown} or {@code block}). Has no effect when the readiness gate is disabled.
+     *
+     * <p>On proxy implementations (Velocity / BungeeCord), this method enforces
+     * {@code api.whitelist} and performs a safe no-op.
+     *
+     * @param reason human-readable diagnostic reason for the readiness failure
+     */
+    default void failReadiness(String reason) {
+    }
+
+    /**
+     * Returns whether this server has passed the startup readiness gate (or whether the gate is
+     * disabled).
+     *
+     * @return {@code true} when state is {@code READY} or {@code DISABLED};
+     *         {@code false} when state is {@code PENDING} or {@code FAILED}
+     */
+    default boolean isReadinessGatePassed() {
+        return true;
+    }
+
+    /**
+     * Returns the current startup readiness gate state name ({@code "DISABLED"}, {@code "PENDING"},
+     * {@code "READY"}, or {@code "FAILED"}).
+     *
+     * @return current readiness state label, never {@code null}
+     */
+    default String readinessState() {
+        return "DISABLED";
+    }
 }

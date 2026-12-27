@@ -18,6 +18,7 @@ import com.aelion.aero.common.control.ControlTransferRequest;
 import com.aelion.aero.common.control.ControlTransferResolver;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.json.AeroJson;
+import com.aelion.aero.common.readiness.ReadinessSnapshot;
 import com.aelion.aero.common.util.Strings;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
@@ -68,6 +69,7 @@ final class BukkitControlHttpServer {
     private volatile ServerTelemetryCollector telemetryCollector;
     private volatile BukkitDrainManager drainManager;
     private volatile LocalServerState localState;
+    private volatile Supplier<ReadinessSnapshot> readinessSupplier;
     private volatile BroadcastHandler broadcastHandler;
     private volatile BukkitShutdownMessageHandler shutdownMessageHandler;
     private volatile String boundAddress = "";
@@ -143,6 +145,10 @@ final class BukkitControlHttpServer {
 
     void setLocalState(LocalServerState localState) {
         this.localState = localState;
+    }
+
+    void setReadinessSupplier(Supplier<ReadinessSnapshot> readinessSupplier) {
+        this.readinessSupplier = readinessSupplier;
     }
 
     void setShutdownMessageHandler(BukkitShutdownMessageHandler shutdownMessageHandler) {
@@ -316,12 +322,30 @@ final class BukkitControlHttpServer {
     }
 
     private void handleHealthOrStatus(HttpExchange exchange) throws IOException {
-        boolean ready = readySupplier.getAsBoolean() && roster != null && fleetSupplier != null && fleetSupplier.get() != null;
-        if (!ready) {
-            sendJson(exchange, 503, ControlHealthResponse.starting());
+        Supplier<ReadinessSnapshot> rs = readinessSupplier;
+        ReadinessSnapshot readiness = rs == null ? null : rs.get();
+        if (readiness == null) {
+            readiness = ReadinessSnapshot.disabled();
+        }
+        String readinessState = readiness.state().name();
+        String readinessReason = Strings.isBlank(readiness.reason()) ? null : readiness.reason();
+        boolean readinessBlocking = readiness.state().isBlocking();
+
+        boolean ready = readySupplier.getAsBoolean()
+                && roster != null
+                && fleetSupplier != null
+                && fleetSupplier.get() != null;
+        if (!ready || readinessBlocking) {
+            ControlHealthResponse resp = ControlHealthResponse.starting()
+                    .withReadiness(readinessState, readinessReason);
+            if (readinessBlocking) {
+                resp.withLocalJoinable(Boolean.FALSE);
+            }
+            sendJson(exchange, 503, resp);
             return;
         }
-        ControlHealthResponse resp = ControlHealthResponse.ok();
+        ControlHealthResponse resp = ControlHealthResponse.ok()
+                .withReadiness(readinessState, readinessReason);
         BukkitDrainManager drain = drainManager;
         resp.withDraining(drain != null && drain.isDraining());
         LocalServerState state = localState;

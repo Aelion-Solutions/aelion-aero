@@ -12,6 +12,7 @@ import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.FleetTransferResolver;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.readiness.ReadinessState;
 import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
 import java.io.ByteArrayOutputStream;
@@ -53,6 +54,7 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
     private final ApiWhitelistGuard whitelistGuard;
     private final AeroIo aeroIo;
     private final LocalServerState localState;
+    private final Supplier<BukkitReadinessGate> readinessGateSupplier;
     private final Consumer<FleetSnapshot> bukkitEventBridge;
     private final AeroFleetService publicFacade;
 
@@ -62,7 +64,7 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
             Supplier<PanelHttp> panelHttp,
             AeroIo aeroIo
     ) {
-        this(plugin, configRef, panelHttp, aeroIo, new LocalServerState());
+        this(plugin, configRef, panelHttp, aeroIo, new LocalServerState(), null);
     }
 
     BukkitFleetService(
@@ -72,11 +74,23 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
             AeroIo aeroIo,
             LocalServerState localState
     ) {
+        this(plugin, configRef, panelHttp, aeroIo, localState, null);
+    }
+
+    BukkitFleetService(
+            JavaPlugin plugin,
+            AtomicReference<AeroConfig> configRef,
+            Supplier<PanelHttp> panelHttp,
+            AeroIo aeroIo,
+            LocalServerState localState,
+            Supplier<BukkitReadinessGate> readinessGateSupplier
+    ) {
         this.plugin = plugin;
         this.logger = plugin == null ? Logger.getLogger(BukkitFleetService.class.getName()) : plugin.getLogger();
         this.configRef = configRef;
         this.aeroIo = aeroIo;
         this.localState = localState == null ? new LocalServerState() : localState;
+        this.readinessGateSupplier = readinessGateSupplier;
         Function<AeroConfig, PanelClient> clients = config -> {
             PanelHttp http = panelHttp == null ? null : panelHttp.get();
             return http == null ? null : http.panelClient(config);
@@ -357,6 +371,38 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
         localState.updateGameState(gameState, joinable, null, mapName);
     }
 
+    @Override
+    public void markReady(String signal) {
+        whitelistGuard.checkAccess("markReady", false);
+        BukkitReadinessGate gate = readinessGateSupplier == null ? null : readinessGateSupplier.get();
+        if (gate != null) {
+            gate.markReady(signal);
+        }
+    }
+
+    @Override
+    public void failReadiness(String reason) {
+        whitelistGuard.checkAccess("failReadiness", false);
+        BukkitReadinessGate gate = readinessGateSupplier == null ? null : readinessGateSupplier.get();
+        if (gate != null) {
+            gate.failReadiness(reason);
+        }
+    }
+
+    @Override
+    public boolean isReadinessGatePassed() {
+        whitelistGuard.checkAccess("isReadinessGatePassed", true);
+        BukkitReadinessGate gate = readinessGateSupplier == null ? null : readinessGateSupplier.get();
+        return gate == null || gate.isJoinable();
+    }
+
+    @Override
+    public String readinessState() {
+        whitelistGuard.checkAccess("readinessState", true);
+        BukkitReadinessGate gate = readinessGateSupplier == null ? null : readinessGateSupplier.get();
+        return gate == null ? ReadinessState.DISABLED.name() : gate.state().name();
+    }
+
     private boolean connectPlayerInternal(final UUID playerId, final String proxyServerName) {
         if (playerId == null || Strings.isBlank(proxyServerName)) {
             return false;
@@ -510,6 +556,26 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
         @Override
         public void updateGameState(String gameState, boolean joinable, String mapName) {
             delegate.updateGameState(gameState, joinable, mapName);
+        }
+
+        @Override
+        public void markReady(String signal) {
+            delegate.markReady(signal);
+        }
+
+        @Override
+        public void failReadiness(String reason) {
+            delegate.failReadiness(reason);
+        }
+
+        @Override
+        public boolean isReadinessGatePassed() {
+            return delegate.isReadinessGatePassed();
+        }
+
+        @Override
+        public String readinessState() {
+            return delegate.readinessState();
         }
     }
 }

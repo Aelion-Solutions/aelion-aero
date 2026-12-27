@@ -16,6 +16,8 @@ public final class ControlHealthResponse {
     private Boolean localJoinable;
     private String gameGroup;
     private String mapName;
+    private String readinessState;
+    private String readinessReason;
     private String plugin = AeroConstants.NAME;
     private String version = AeroVersion.VERSION;
     private double[] tps;
@@ -67,6 +69,12 @@ public final class ControlHealthResponse {
 
     public ControlHealthResponse withMapName(String mapName) {
         this.mapName = mapName;
+        return this;
+    }
+
+    public ControlHealthResponse withReadiness(String readinessState, String readinessReason) {
+        this.readinessState = readinessState;
+        this.readinessReason = (readinessReason == null || readinessReason.isEmpty()) ? null : readinessReason;
         return this;
     }
 
@@ -145,6 +153,22 @@ public final class ControlHealthResponse {
 
     public void setMapName(String mapName) {
         this.mapName = mapName;
+    }
+
+    public String getReadinessState() {
+        return readinessState;
+    }
+
+    public void setReadinessState(String readinessState) {
+        this.readinessState = readinessState;
+    }
+
+    public String getReadinessReason() {
+        return readinessReason;
+    }
+
+    public void setReadinessReason(String readinessReason) {
+        this.readinessReason = readinessReason;
     }
 
     public String getPlugin() {

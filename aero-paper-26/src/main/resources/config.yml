@@ -24,3 +24,15 @@ shutdown-messages:
 #       - AelionSigns
 #       - AelionNPCs
 #     allowed-packages: []
+
+# Optional fail-closed startup readiness gate (default: disabled).
+# Can also be injected per-group by the panel via aero.ae / .aelion-aero.ae.
+# readiness-gate:
+#   enabled: false
+#   required-plugins: []
+#   require-signals: []
+#   timeout-seconds: 60
+#   action-on-failure: shutdown # shutdown | block
+#   block-logins-until-ready: true
+#   unready-kick-message: "<red>This server is still starting up. Please try again in a moment."
+#   failed-kick-message: "<red>This server failed startup checks and is unavailable."

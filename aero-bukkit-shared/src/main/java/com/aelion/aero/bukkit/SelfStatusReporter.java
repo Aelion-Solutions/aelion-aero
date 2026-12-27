@@ -8,6 +8,8 @@ import com.aelion.aero.common.api.PanelNotConfiguredException;
 import com.aelion.aero.common.api.SelfStatusRequest;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.readiness.ReadinessSnapshot;
+import com.aelion.aero.common.util.Strings;
 import java.util.Objects;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -49,6 +51,7 @@ public final class SelfStatusReporter {
     private final Supplier<ServerTelemetryCollector.Snapshot> telemetrySupplier;
     private final BooleanSupplier drainingSupplier;
     private final LocalServerState localState;
+    private final Supplier<ReadinessSnapshot> readinessSupplier;
     private final Function<AeroConfig, PanelClient> clientFactory;
     private final AeroIo aeroIo;
     private final Logger logger;
@@ -71,6 +74,8 @@ public final class SelfStatusReporter {
     private volatile String lastCustomStateSent;
     private volatile String lastGameGroupSent;
     private volatile String lastMapNameSent;
+    private volatile String lastReadinessStateSent;
+    private volatile String lastReadinessReasonSent;
     private volatile double lastTps1mSent = Double.NaN;
     private volatile long lastPushAtMs;
     private volatile int consecutiveFailures;
@@ -89,12 +94,38 @@ public final class SelfStatusReporter {
     ) {
         this(
                 configRef,
+                motdTracker,
+                roster,
+                telemetryCollector,
+                drainManager,
+                localState,
+                null,
+                panelHttp,
+                aeroIo,
+                logger);
+    }
+
+    SelfStatusReporter(
+            AtomicReference<AeroConfig> configRef,
+            final MotdTracker motdTracker,
+            final OnlineRoster roster,
+            final ServerTelemetryCollector telemetryCollector,
+            final BukkitDrainManager drainManager,
+            LocalServerState localState,
+            final Supplier<ReadinessSnapshot> readinessSupplier,
+            final Supplier<PanelHttp> panelHttp,
+            AeroIo aeroIo,
+            Logger logger
+    ) {
+        this(
+                configRef,
                 () -> motdTracker == null ? "" : motdTracker.motd(),
                 () -> roster == null ? 0 : roster.size(),
                 () -> roster == null ? 0 : roster.maxPlayers(),
                 () -> telemetryCollector == null ? null : telemetryCollector.snapshot(),
                 () -> drainManager != null && drainManager.isDraining(),
                 localState,
+                readinessSupplier,
                 cfg -> {
                     PanelHttp http = panelHttp == null ? null : panelHttp.get();
                     return http == null ? null : http.panelClient(cfg);
@@ -118,6 +149,35 @@ public final class SelfStatusReporter {
             Logger logger,
             long debounceMs
     ) {
+        this(
+                configRef,
+                motdSupplier,
+                onlinePlayersSupplier,
+                maxPlayersSupplier,
+                telemetrySupplier,
+                drainingSupplier,
+                localState,
+                null,
+                clientFactory,
+                aeroIo,
+                logger,
+                debounceMs);
+    }
+
+    SelfStatusReporter(
+            AtomicReference<AeroConfig> configRef,
+            Supplier<String> motdSupplier,
+            IntSupplier onlinePlayersSupplier,
+            IntSupplier maxPlayersSupplier,
+            Supplier<ServerTelemetryCollector.Snapshot> telemetrySupplier,
+            BooleanSupplier drainingSupplier,
+            LocalServerState localState,
+            Supplier<ReadinessSnapshot> readinessSupplier,
+            Function<AeroConfig, PanelClient> clientFactory,
+            AeroIo aeroIo,
+            Logger logger,
+            long debounceMs
+    ) {
         this.configRef = configRef;
         this.motdSupplier = motdSupplier;
         this.onlinePlayersSupplier = onlinePlayersSupplier;
@@ -125,6 +185,7 @@ public final class SelfStatusReporter {
         this.telemetrySupplier = telemetrySupplier;
         this.drainingSupplier = drainingSupplier;
         this.localState = localState == null ? new LocalServerState() : localState;
+        this.readinessSupplier = readinessSupplier;
         this.clientFactory = clientFactory;
         this.aeroIo = aeroIo;
         this.logger = logger == null ? Logger.getLogger(SelfStatusReporter.class.getName()) : logger;
@@ -255,7 +316,13 @@ public final class SelfStatusReporter {
             final int players = onlinePlayersSupplier == null ? 0 : onlinePlayersSupplier.getAsInt();
             final int max = maxPlayersSupplier == null ? 0 : maxPlayersSupplier.getAsInt();
             final boolean draining = drainingSupplier != null && drainingSupplier.getAsBoolean();
-            final Boolean localJoinable = localState.localJoinable();
+            final ReadinessSnapshot readiness = resolveReadiness();
+            final boolean readinessBlocking = readiness.state().isBlocking();
+            final String readinessState = readiness.state().name();
+            final String readinessReason = Strings.isBlank(readiness.reason()) ? null : readiness.reason();
+            final Boolean localJoinable = readinessBlocking ? Boolean.FALSE : localState.localJoinable();
+            final boolean effectiveJoinable = !readinessBlocking
+                    && localState.effectiveJoinable(draining, players, max);
             final String customState = localState.customState();
             final String gameGroup = localState.gameGroup();
             final String mapName = localState.mapName();
@@ -264,18 +331,24 @@ public final class SelfStatusReporter {
             final double tps1m = telemetry == null ? Double.NaN : telemetry.tps1m;
 
             if (!force && unchanged(
-                    motd, players, max, draining, localJoinable, customState, gameGroup, mapName, tps1m, nowMs)) {
+                    motd, players, max, draining, localJoinable, customState, gameGroup, mapName,
+                    readinessState, readinessReason, tps1m, nowMs)) {
                 return;
             }
             pushStatus(
-                    config, motd, players, max, draining, localJoinable, customState, gameGroup, mapName, telemetry,
-                    nowMs);
+                    config, motd, players, max, draining, effectiveJoinable, localJoinable,
+                    customState, gameGroup, mapName, readinessState, readinessReason, telemetry, nowMs);
         } finally {
             pushInFlight.set(false);
             if (dirtyDuringPush.compareAndSet(true, false)) {
                 triggerDebounced();
             }
         }
+    }
+
+    private ReadinessSnapshot resolveReadiness() {
+        ReadinessSnapshot snap = readinessSupplier == null ? null : readinessSupplier.get();
+        return snap == null ? ReadinessSnapshot.disabled() : snap;
     }
 
     private boolean unchanged(
@@ -287,6 +360,8 @@ public final class SelfStatusReporter {
             String customState,
             String gameGroup,
             String mapName,
+            String readinessState,
+            String readinessReason,
             double tps1m,
             long nowMs
     ) {
@@ -308,6 +383,12 @@ public final class SelfStatusReporter {
         if (!Objects.equals(lastMapNameSent, mapName)) {
             return false;
         }
+        if (!Objects.equals(lastReadinessStateSent, readinessState)) {
+            return false;
+        }
+        if (!Objects.equals(lastReadinessReasonSent, readinessReason)) {
+            return false;
+        }
         if (!Double.isNaN(tps1m) && !Double.isNaN(lastTps1mSent)
                 && Math.abs(tps1m - lastTps1mSent) >= TPS_SIGNIFICANT_DELTA) {
             return false;
@@ -321,10 +402,13 @@ public final class SelfStatusReporter {
             int players,
             int max,
             boolean draining,
+            boolean effectiveJoinable,
             Boolean localJoinable,
             String customState,
             String gameGroup,
             String mapName,
+            String readinessState,
+            String readinessReason,
             ServerTelemetryCollector.Snapshot telemetry,
             long nowMs
     ) {
@@ -335,11 +419,13 @@ public final class SelfStatusReporter {
             }
             SelfStatusRequest req = new SelfStatusRequest(motd, players, max);
             req.setDraining(Boolean.valueOf(draining));
-            req.setJoinable(Boolean.valueOf(localState.effectiveJoinable(draining, players, max)));
+            req.setJoinable(Boolean.valueOf(effectiveJoinable));
             req.setLocalJoinable(localJoinable);
             req.setCustomState(customState);
             req.setGameGroup(gameGroup);
             req.setMapName(mapName);
+            req.setReadinessState(readinessState);
+            req.setReadinessReason(readinessReason);
             if (telemetry != null) {
                 req.setTps(telemetry.tpsArray());
                 req.setMspt(telemetry.mspt);
@@ -355,6 +441,8 @@ public final class SelfStatusReporter {
             lastCustomStateSent = customState;
             lastGameGroupSent = gameGroup;
             lastMapNameSent = mapName;
+            lastReadinessStateSent = readinessState;
+            lastReadinessReasonSent = readinessReason;
             lastTps1mSent = telemetry == null ? Double.NaN : telemetry.tps1m;
             lastPushAtMs = nowMs;
             consecutiveFailures = 0;

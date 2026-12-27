@@ -76,6 +76,17 @@ public final class BukkitConfigBridge {
             }
             root.put("shutdown-messages", smMap);
         }
+        ConfigurationSection readinessGate = config.getConfigurationSection("readiness-gate");
+        if (readinessGate == null) {
+            readinessGate = config.getConfigurationSection("readinessGate");
+        }
+        if (readinessGate != null) {
+            Map<String, Object> rgMap = new HashMap<>();
+            for (String key : readinessGate.getKeys(false)) {
+                rgMap.put(key, readinessGate.get(key));
+            }
+            root.put("readiness-gate", rgMap);
+        }
         return root;
     }
 }
