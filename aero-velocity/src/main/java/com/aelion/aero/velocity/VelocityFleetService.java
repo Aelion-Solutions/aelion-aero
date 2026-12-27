@@ -293,4 +293,26 @@ final class VelocityFleetService implements AeroFleetService {
     public void updateGameState(String gameState, boolean joinable, String mapName) {
         whitelistGuard.checkAccess("updateGameState", false);
     }
+
+    @Override
+    public void markReady(String signal) {
+        whitelistGuard.checkAccess("markReady", false);
+    }
+
+    @Override
+    public void failReadiness(String reason) {
+        whitelistGuard.checkAccess("failReadiness", false);
+    }
+
+    @Override
+    public boolean isReadinessGatePassed() {
+        whitelistGuard.checkAccess("isReadinessGatePassed", true);
+        return true;
+    }
+
+    @Override
+    public String readinessState() {
+        whitelistGuard.checkAccess("readinessState", true);
+        return "DISABLED";
+    }
 }

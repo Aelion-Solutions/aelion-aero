@@ -2,11 +2,13 @@ package com.aelion.aero.common.config;
 
 import com.aelion.aero.common.json.AeroJson;
 import com.aelion.aero.common.util.Strings;
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +16,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -26,6 +29,7 @@ import java.util.Set;
 public final class AeroIdentity {
 
     public static final String FILE_NAME = "aero.ae";
+    public static final String SIDECAR_FILE_NAME = ".aelion-aero.ae";
     private static final long MAX_IDENTITY_FILE_BYTES = 256L * 1024L;
     private static final Set<PosixFilePermission> OWNER_READ_WRITE =
             PosixFilePermissions.fromString("rw-------");
@@ -45,11 +49,19 @@ public final class AeroIdentity {
     @JsonProperty("control")
     private ControlIdentity control = new ControlIdentity();
 
+    @JsonProperty("readinessGate")
+    @JsonAlias({"readiness-gate", "readiness_gate"})
+    private Map<String, Object> readinessGate;
+
     public AeroIdentity() {
     }
 
     public static Path pathIn(Path dataDirectory) {
         return dataDirectory.resolve(FILE_NAME);
+    }
+
+    public static Path sidecarPathIn(Path dataDirectory) {
+        return dataDirectory.resolve(SIDECAR_FILE_NAME);
     }
 
     public static AeroIdentity empty() {
@@ -62,12 +74,34 @@ public final class AeroIdentity {
         }
         long size = Files.size(path);
         if (size > MAX_IDENTITY_FILE_BYTES) {
-            throw new IOException(FILE_NAME + " exceeds maximum allowed size (" + MAX_IDENTITY_FILE_BYTES + " bytes)");
+            throw new IOException(path.getFileName() + " exceeds maximum allowed size ("
+                    + MAX_IDENTITY_FILE_BYTES + " bytes)");
         }
-        try (InputStream in = Files.newInputStream(path)) {
-            AeroIdentity identity = AeroJson.secretMapper().readValue(in, AeroIdentity.class);
+        byte[] rawBytes = Files.readAllBytes(path);
+        String text = new String(rawBytes, StandardCharsets.UTF_8);
+        if (Strings.isBlank(text)) {
+            return empty();
+        }
+        boolean looksJson = startsWithJsonObject(text);
+        try {
+            AeroIdentity identity = looksJson
+                    ? AeroJson.secretMapper().readValue(text, AeroIdentity.class)
+                    : AeroConfigLoader.YAML.readValue(text, AeroIdentity.class);
             return identity == null ? empty() : identity;
+        } catch (JsonProcessingException e) {
+            String fileName = path.getFileName() == null ? FILE_NAME : path.getFileName().toString();
+            throw AeroConfigLoader.sanitizedYamlParseException(fileName, e);
         }
+    }
+
+    private static boolean startsWithJsonObject(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!Character.isWhitespace(c) && c != '\uFEFF') {
+                return c == '{';
+            }
+        }
+        return false;
     }
 
     public static void write(Path path, AeroIdentity identity) throws IOException {
@@ -165,8 +199,31 @@ public final class AeroIdentity {
                 base == null ? AeroConfig.JoinQueueConfig.defaults() : base.joinQueue();
         AeroConfig.ShutdownMessagesConfig baseShutdownMessages =
                 base == null ? AeroConfig.ShutdownMessagesConfig.defaults() : base.shutdownMessages();
+        ReadinessGateConfig baseReadiness =
+                base == null ? ReadinessGateConfig.defaults() : base.readinessGate();
+        ReadinessGateConfig mergedReadiness = baseReadiness;
+        if (readinessGate != null && !readinessGate.isEmpty()
+                && baseReadiness.equals(ReadinessGateConfig.defaults())) {
+            mergedReadiness = ReadinessGateConfig.fromMap(readinessGate);
+        }
         return new AeroConfig(
-                url, id, tok, panelInsecureSsl, mergedControl, baseWhitelist, baseJoinQueue, baseShutdownMessages);
+                url,
+                id,
+                tok,
+                panelInsecureSsl,
+                mergedControl,
+                baseWhitelist,
+                baseJoinQueue,
+                baseShutdownMessages,
+                mergedReadiness);
+    }
+
+    public Map<String, Object> readinessGate() {
+        return readinessGate;
+    }
+
+    public void setReadinessGate(Map<String, Object> readinessGate) {
+        this.readinessGate = readinessGate;
     }
 
     public String panelUrl() {

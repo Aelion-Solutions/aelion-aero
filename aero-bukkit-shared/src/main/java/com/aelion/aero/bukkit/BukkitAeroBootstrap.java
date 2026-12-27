@@ -22,6 +22,7 @@ import com.aelion.aero.common.control.ControlPlayerEntry;
 import com.aelion.aero.common.control.ProxyBackendRole;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.readiness.ReadinessSnapshot;
 import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
 import java.io.IOException;
@@ -63,6 +64,7 @@ public final class BukkitAeroBootstrap {
     private volatile SelfStatusReporter selfStatusReporter;
     private volatile BukkitBroadcastDispatcher broadcastDispatcher;
     private volatile BukkitShutdownMessageHandler shutdownMessageHandler;
+    private volatile BukkitReadinessGate readinessGate;
     private final ConnectionTactics.RoundRobinState sendRoundRobin = new ConnectionTactics.RoundRobinState();
 
     public BukkitAeroBootstrap(JavaPlugin plugin) {
@@ -145,6 +147,19 @@ public final class BukkitAeroBootstrap {
 
     private void startFleet() {
         ensureRuntime();
+        // Activate readiness gate fail-closed from tick 0 before registering services or accepting logins.
+        readinessGate = new BukkitReadinessGate(
+                plugin,
+                configRef,
+                () -> {
+                    SelfStatusReporter reporter = selfStatusReporter;
+                    if (reporter != null) {
+                        reporter.triggerNow();
+                    }
+                },
+                () -> shutdownMessageHandler);
+        readinessGate.start();
+
         if (roster == null) {
             roster = new OnlineRoster(plugin);
         }
@@ -157,7 +172,8 @@ public final class BukkitAeroBootstrap {
                 reporter.triggerDebounced();
             }
         });
-        fleetService = new BukkitFleetService(plugin, configRef, () -> panelHttp, aeroIo, localState);
+        fleetService = new BukkitFleetService(
+                plugin, configRef, () -> panelHttp, aeroIo, localState, () -> readinessGate);
         fleetService.start();
         plugin.getServer().getServicesManager().register(
                 AeroFleetService.class,
@@ -189,24 +205,38 @@ public final class BukkitAeroBootstrap {
                 telemetryCollector,
                 drainManager,
                 localState,
+                this::currentReadinessSnapshot,
                 () -> panelHttp,
                 aeroIo,
                 plugin.getLogger());
         selfStatusReporter.start();
+        if (readinessGate.isEnabled()) {
+            selfStatusReporter.triggerNow();
+        }
         if (controlHttpServer != null) {
             controlHttpServer.setRoster(roster);
             controlHttpServer.setPanelClientSupplier(this::panelClient);
             controlHttpServer.setTelemetryCollector(telemetryCollector);
             controlHttpServer.setDrainManager(drainManager);
             controlHttpServer.setLocalState(localState);
+            controlHttpServer.setReadinessSupplier(this::currentReadinessSnapshot);
             controlHttpServer.setShutdownMessageHandler(shutdownMessageHandler);
         }
+    }
+
+    private ReadinessSnapshot currentReadinessSnapshot() {
+        BukkitReadinessGate gate = readinessGate;
+        return gate == null ? ReadinessSnapshot.disabled() : gate.snapshot();
     }
 
     public void disable() {
         ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.disable");
         disabled = true;
         ready.set(false);
+        if (readinessGate != null) {
+            readinessGate.stop();
+            readinessGate = null;
+        }
         if (shutdownMessageHandler != null) {
             shutdownMessageHandler.onServerDisable();
             shutdownMessageHandler.unregister();
@@ -345,8 +375,10 @@ public final class BukkitAeroBootstrap {
             controlHttpServer.setTelemetryCollector(telemetryCollector);
             controlHttpServer.setDrainManager(drainManager);
             controlHttpServer.setLocalState(localState);
+            controlHttpServer.setReadinessSupplier(this::currentReadinessSnapshot);
             controlHttpServer.setShutdownMessageHandler(shutdownMessageHandler);
         }
+        controlHttpServer.setReadinessSupplier(this::currentReadinessSnapshot);
         controlHttpServer.setShutdownMessageHandler(shutdownMessageHandler);
         try {
             controlHttpServer.start(config().control());

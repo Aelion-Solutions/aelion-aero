@@ -19,7 +19,7 @@ import org.yaml.snakeyaml.LoaderOptions;
 public final class AeroConfigLoader {
 
     static final long MAX_CONFIG_FILE_BYTES = 256L * 1024L;
-    private static final ObjectMapper YAML = createBoundedYamlMapper();
+    static final ObjectMapper YAML = createBoundedYamlMapper();
 
     private AeroConfigLoader() {
     }
@@ -50,6 +50,9 @@ public final class AeroConfigLoader {
         AeroConfig.ApiWhitelistConfig whitelist = (isReload && previous != null && previous.apiWhitelist().enabled())
                 ? previous.apiWhitelist()
                 : AeroConfig.ApiWhitelistConfig.failClosed();
+        ReadinessGateConfig readiness = (isReload && previous != null)
+                ? previous.readinessGate()
+                : ReadinessGateConfig.defaults();
         AeroConfig base = new AeroConfig(
                 "",
                 "",
@@ -58,19 +61,26 @@ public final class AeroConfigLoader {
                 AeroConfig.ControlConfig.disabled(),
                 whitelist,
                 AeroConfig.JoinQueueConfig.defaults(),
-                AeroConfig.ShutdownMessagesConfig.defaults());
+                AeroConfig.ShutdownMessagesConfig.defaults(),
+                readiness);
         if (dataDirectory != null) {
-            Path identityPath = AeroIdentity.pathIn(dataDirectory);
-            if (Files.isRegularFile(identityPath)) {
-                try {
-                    AeroIdentity identity = AeroIdentity.load(identityPath);
-                    return identity.applyOnto(base);
-                } catch (Exception ignored) {
-                    // Fall through to fail-closed base config without identity.
-                }
-            }
+            AeroIdentity primary = tryLoadIdentity(AeroIdentity.pathIn(dataDirectory));
+            AeroIdentity sidecar = tryLoadIdentity(AeroIdentity.sidecarPathIn(dataDirectory));
+            AeroConfig merged = applyIdentities(base, primary, sidecar, null, isReload && previous != null);
+            return merged;
         }
         return base;
+    }
+
+    private static AeroIdentity tryLoadIdentity(Path path) {
+        if (path == null || !Files.isRegularFile(path)) {
+            return null;
+        }
+        try {
+            return AeroIdentity.load(path);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     static IOException sanitizedYamlParseException(String fileName, JsonProcessingException e) {
@@ -101,29 +111,63 @@ public final class AeroConfigLoader {
     public static AeroConfig loadMerged(Path dataDirectory) throws IOException {
         Path configPath = dataDirectory.resolve("config.yml");
         Path identityPath = AeroIdentity.pathIn(dataDirectory);
+        Path sidecarPath = AeroIdentity.sidecarPathIn(dataDirectory);
 
+        Map<String, Object> yamlRoot = null;
         AeroConfig fromYaml = AeroConfig.empty();
         if (Files.isRegularFile(configPath)) {
-            fromYaml = loadYaml(configPath);
+            yamlRoot = loadYamlMap(configPath);
+            fromYaml = AeroConfig.fromMap(yamlRoot);
         }
+        Map<String, Object> localReadinessRaw = ReadinessGateConfig.extractRawSection(yamlRoot);
 
-        if (Files.isRegularFile(identityPath)) {
-            AeroIdentity identity = AeroIdentity.load(identityPath);
-            return identity.applyOnto(fromYaml);
+        AeroIdentity primary = Files.isRegularFile(identityPath) ? AeroIdentity.load(identityPath) : null;
+        AeroIdentity sidecar = Files.isRegularFile(sidecarPath) ? AeroIdentity.load(sidecarPath) : null;
+        if (primary == null && sidecar == null) {
+            return fromYaml;
         }
-        // Legacy: identity still in config.yml
-        return fromYaml;
+        return applyIdentities(fromYaml, primary, sidecar, localReadinessRaw, false);
+    }
+
+    private static AeroConfig applyIdentities(
+            AeroConfig base,
+            AeroIdentity primary,
+            AeroIdentity sidecar,
+            Map<String, Object> localReadinessRaw,
+            boolean preserveBaseReadiness
+    ) {
+        AeroConfig result = base;
+        if (primary != null) {
+            result = primary.applyOnto(result);
+        } else if (sidecar != null && sidecar.hasAnyIdentityFields()) {
+            result = sidecar.applyOnto(result);
+        }
+        if (preserveBaseReadiness) {
+            return result.withReadinessGate(base.readinessGate());
+        }
+        Map<String, Object> sidecarReadiness = ReadinessGateConfig.mergeMaps(
+                primary == null ? null : primary.readinessGate(),
+                sidecar == null ? null : sidecar.readinessGate());
+        Map<String, Object> effectiveReadinessMap = ReadinessGateConfig.mergeMaps(sidecarReadiness, localReadinessRaw);
+        if (!effectiveReadinessMap.isEmpty()) {
+            result = result.withReadinessGate(ReadinessGateConfig.fromMap(effectiveReadinessMap));
+        }
+        return result;
     }
 
     @SuppressWarnings("unchecked")
     public static AeroConfig loadYaml(Path path) throws IOException {
+        return AeroConfig.fromMap(loadYamlMap(path));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> loadYamlMap(Path path) throws IOException {
         long size = Files.size(path);
         if (size > MAX_CONFIG_FILE_BYTES) {
             throw new IOException("config.yml exceeds maximum allowed size (" + MAX_CONFIG_FILE_BYTES + " bytes)");
         }
         try (InputStream in = Files.newInputStream(path)) {
-            Map<String, Object> root = YAML.readValue(in, Map.class);
-            return AeroConfig.fromMap(root);
+            return YAML.readValue(in, Map.class);
         } catch (JsonProcessingException e) {
             throw sanitizedYamlParseException("config.yml", e);
         }

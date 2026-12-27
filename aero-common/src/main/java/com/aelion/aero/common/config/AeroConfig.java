@@ -25,6 +25,7 @@ public final class AeroConfig {
     private final ApiWhitelistConfig apiWhitelist;
     private final JoinQueueConfig joinQueue;
     private final ShutdownMessagesConfig shutdownMessages;
+    private final ReadinessGateConfig readinessGate;
 
     public AeroConfig(String panelUrl, String serverId, String token, ControlConfig control) {
         this(
@@ -35,7 +36,8 @@ public final class AeroConfig {
                 control,
                 ApiWhitelistConfig.disabled(),
                 JoinQueueConfig.defaults(),
-                ShutdownMessagesConfig.defaults());
+                ShutdownMessagesConfig.defaults(),
+                ReadinessGateConfig.defaults());
     }
 
     public AeroConfig(
@@ -53,7 +55,8 @@ public final class AeroConfig {
                 control,
                 ApiWhitelistConfig.disabled(),
                 JoinQueueConfig.defaults(),
-                ShutdownMessagesConfig.defaults());
+                ShutdownMessagesConfig.defaults(),
+                ReadinessGateConfig.defaults());
     }
 
     public AeroConfig(
@@ -72,7 +75,8 @@ public final class AeroConfig {
                 control,
                 apiWhitelist,
                 JoinQueueConfig.defaults(),
-                ShutdownMessagesConfig.defaults());
+                ShutdownMessagesConfig.defaults(),
+                ReadinessGateConfig.defaults());
     }
 
     public AeroConfig(
@@ -92,7 +96,8 @@ public final class AeroConfig {
                 control,
                 apiWhitelist,
                 joinQueue,
-                ShutdownMessagesConfig.defaults());
+                ShutdownMessagesConfig.defaults(),
+                ReadinessGateConfig.defaults());
     }
 
     public AeroConfig(
@@ -105,6 +110,29 @@ public final class AeroConfig {
             JoinQueueConfig joinQueue,
             ShutdownMessagesConfig shutdownMessages
     ) {
+        this(
+                panelUrl,
+                serverId,
+                token,
+                panelInsecureSsl,
+                control,
+                apiWhitelist,
+                joinQueue,
+                shutdownMessages,
+                ReadinessGateConfig.defaults());
+    }
+
+    public AeroConfig(
+            String panelUrl,
+            String serverId,
+            String token,
+            boolean panelInsecureSsl,
+            ControlConfig control,
+            ApiWhitelistConfig apiWhitelist,
+            JoinQueueConfig joinQueue,
+            ShutdownMessagesConfig shutdownMessages,
+            ReadinessGateConfig readinessGate
+    ) {
         this.panelUrl = panelUrl == null ? "" : panelUrl.trim();
         this.serverId = serverId == null ? "" : serverId.trim();
         this.token = token == null ? "" : token.trim();
@@ -113,6 +141,7 @@ public final class AeroConfig {
         this.apiWhitelist = apiWhitelist == null ? ApiWhitelistConfig.disabled() : apiWhitelist;
         this.joinQueue = joinQueue == null ? JoinQueueConfig.defaults() : joinQueue;
         this.shutdownMessages = shutdownMessages == null ? ShutdownMessagesConfig.defaults() : shutdownMessages;
+        this.readinessGate = readinessGate == null ? ReadinessGateConfig.defaults() : readinessGate;
     }
 
     public static AeroConfig empty() {
@@ -179,6 +208,23 @@ public final class AeroConfig {
         return shutdownMessages;
     }
 
+    public ReadinessGateConfig readinessGate() {
+        return readinessGate;
+    }
+
+    public AeroConfig withReadinessGate(ReadinessGateConfig nextReadinessGate) {
+        return new AeroConfig(
+                panelUrl,
+                serverId,
+                token,
+                panelInsecureSsl,
+                control,
+                apiWhitelist,
+                joinQueue,
+                shutdownMessages,
+                nextReadinessGate);
+    }
+
     public boolean isPanelConfigured() {
         return !panelUrl.isEmpty() && !token.isEmpty() && !serverId.isEmpty();
     }
@@ -231,8 +277,21 @@ public final class AeroConfig {
         if (smObj instanceof Map) {
             shutdownMessages = ShutdownMessagesConfig.fromMap((Map<String, Object>) smObj);
         }
+        ReadinessGateConfig readinessGate = ReadinessGateConfig.defaults();
+        Map<String, Object> rgMap = ReadinessGateConfig.extractRawSection(root);
+        if (rgMap != null) {
+            readinessGate = ReadinessGateConfig.fromMap(rgMap);
+        }
         return new AeroConfig(
-                panelUrl, serverId, token, panelInsecureSsl, control, apiWhitelist, joinQueue, shutdownMessages);
+                panelUrl,
+                serverId,
+                token,
+                panelInsecureSsl,
+                control,
+                apiWhitelist,
+                joinQueue,
+                shutdownMessages,
+                readinessGate);
     }
 
     private static String stringVal(Object value) {

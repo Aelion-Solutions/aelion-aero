@@ -21,6 +21,8 @@ public final class SelfStatusRequest {
     private String mapName;
     private Long heapUsedMb;
     private Long heapMaxMb;
+    private String readinessState;
+    private String readinessReason;
 
     public SelfStatusRequest() {
     }
@@ -133,5 +135,21 @@ public final class SelfStatusRequest {
 
     public void setHeapMaxMb(Long heapMaxMb) {
         this.heapMaxMb = heapMaxMb;
+    }
+
+    public String getReadinessState() {
+        return readinessState;
+    }
+
+    public void setReadinessState(String readinessState) {
+        this.readinessState = readinessState;
+    }
+
+    public String getReadinessReason() {
+        return readinessReason;
+    }
+
+    public void setReadinessReason(String readinessReason) {
+        this.readinessReason = readinessReason;
     }
 }
