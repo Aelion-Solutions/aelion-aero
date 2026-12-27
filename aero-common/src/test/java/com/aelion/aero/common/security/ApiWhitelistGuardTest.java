@@ -220,6 +220,23 @@ class ApiWhitelistGuardTest {
         purePlumbingThread.join(5_000L);
         assertTrue(thrown.get() instanceof SecurityException,
                 "Expected SecurityException on plumbing-only stack, got: " + thrown.get());
+
+        // Internal caller check must also fail closed on a plumbing-only stack without an Aero service frame.
+        MethodHandle internalTarget = MethodHandles.lookup().findStatic(
+                ApiWhitelistGuard.class,
+                "requireInternalAeroCaller",
+                MethodType.methodType(void.class, String.class));
+        MethodHandle internalBound = MethodHandles.insertArguments(
+                internalTarget, 0, "AeroFleetUpdateEvent.<init>");
+        Runnable internalProxy = MethodHandleProxies.asInterfaceInstance(Runnable.class, internalBound);
+        AtomicReference<Throwable> internalThrown = new AtomicReference<Throwable>();
+        Thread internalPlumbingThread = new Thread(internalProxy, "pure-plumbing-internal-test");
+        internalPlumbingThread.setUncaughtExceptionHandler((thread, err) -> internalThrown.set(err));
+        internalPlumbingThread.start();
+        internalPlumbingThread.join(5_000L);
+        assertTrue(internalThrown.get() instanceof SecurityException,
+                "Expected SecurityException from requireInternalAeroCaller on plumbing-only stack, got: "
+                        + internalThrown.get());
     }
 
     @Test

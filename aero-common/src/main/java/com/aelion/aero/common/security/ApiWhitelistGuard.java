@@ -91,6 +91,13 @@ public final class ApiWhitelistGuard {
     public static void requireInternalAeroCaller(String operation) {
         CallerChain chain = resolveCallerChain();
         if (chain.callers.isEmpty()) {
+            // Scheduler callbacks launched by Aero service inner classes (e.g.
+            // BukkitFleetService$1.run -> new AeroFleetUpdateEvent) have only skipped Aero
+            // service + platform plumbing frames on the stack. Allow only when at least one
+            // Aero service origin frame loaded by Aero's own ClassLoader was verified.
+            if (chain.sawVerifiedInternalAero) {
+                return;
+            }
             throw new SecurityException("Unauthorized internal Aero access (" + operation
                     + "): unable to verify caller identity");
         }
@@ -231,7 +238,7 @@ public final class ApiWhitelistGuard {
                     }
                     frames.add(new CallerFrame(cls, cls.getName(), genuine));
                 }
-                return new CallerChain(frames, allInternal);
+                return new CallerChain(frames, allInternal, walk.sawVerifiedInternalAero);
             }
             // Reflective StackWalker failure: fall back to Throwable stack trace instead of failing open.
         }
@@ -246,8 +253,15 @@ public final class ApiWhitelistGuard {
             }
             List<CallerFrame> frames = new ArrayList<CallerFrame>();
             boolean allInternal = true;
+            boolean sawVerifiedService = false;
             for (StackTraceElement element : trace) {
                 String name = element.getClassName();
+                if (isAeroServiceOriginFrame(name)) {
+                    Class<?> origin = tryLoadFromAeroLoader(name);
+                    if (origin != null && origin.getClassLoader() == AERO_CLASS_LOADER) {
+                        sawVerifiedService = true;
+                    }
+                }
                 if (shouldSkipPlumbingFrame(name)) {
                     continue;
                 }
@@ -259,9 +273,9 @@ public final class ApiWhitelistGuard {
                 frames.add(new CallerFrame(resolved, name, genuine));
             }
             if (frames.isEmpty()) {
-                return CallerChain.EMPTY;
+                return new CallerChain(Collections.<CallerFrame>emptyList(), false, sawVerifiedService);
             }
-            return new CallerChain(frames, allInternal);
+            return new CallerChain(frames, allInternal, sawVerifiedService);
         } catch (Throwable ignored) {
             return CallerChain.EMPTY;
         }
@@ -361,15 +375,22 @@ public final class ApiWhitelistGuard {
                 || isTestRunnerPackage(className);
     }
 
-    private static boolean isAeroGuardOrServiceFrame(String className) {
-        return className.equals(ApiWhitelistGuard.class.getName())
-                || className.startsWith(ApiWhitelistGuard.class.getName() + "$")
-                || className.equals("com.aelion.aero.bukkit.BukkitFleetService")
+    private static boolean isAeroServiceOriginFrame(String className) {
+        if (className == null) {
+            return false;
+        }
+        return className.equals("com.aelion.aero.bukkit.BukkitFleetService")
                 || className.startsWith("com.aelion.aero.bukkit.BukkitFleetService$")
                 || className.equals("com.aelion.aero.velocity.VelocityFleetService")
                 || className.startsWith("com.aelion.aero.velocity.VelocityFleetService$")
                 || className.equals("com.aelion.aero.bungee.BungeeFleetService")
-                || className.startsWith("com.aelion.aero.bungee.BungeeFleetService$")
+                || className.startsWith("com.aelion.aero.bungee.BungeeFleetService$");
+    }
+
+    private static boolean isAeroGuardOrServiceFrame(String className) {
+        return className.equals(ApiWhitelistGuard.class.getName())
+                || className.startsWith(ApiWhitelistGuard.class.getName() + "$")
+                || isAeroServiceOriginFrame(className)
                 || className.equals("com.aelion.aero.bukkit.event.AeroFleetUpdateEvent")
                 || className.equals("com.aelion.aero.bukkit.event.AeroDrainEvent");
     }
@@ -453,14 +474,16 @@ public final class ApiWhitelistGuard {
     }
 
     private static final class CallerChain {
-        static final CallerChain EMPTY = new CallerChain(Collections.<CallerFrame>emptyList(), false);
+        static final CallerChain EMPTY = new CallerChain(Collections.<CallerFrame>emptyList(), false, false);
 
         final List<CallerFrame> callers;
         final boolean allVerifiedInternal;
+        final boolean sawVerifiedInternalAero;
 
-        CallerChain(List<CallerFrame> callers, boolean allVerifiedInternal) {
+        CallerChain(List<CallerFrame> callers, boolean allVerifiedInternal, boolean sawVerifiedInternalAero) {
             this.callers = callers;
             this.allVerifiedInternal = allVerifiedInternal;
+            this.sawVerifiedInternalAero = sawVerifiedInternalAero;
         }
     }
 
@@ -499,6 +522,7 @@ public final class ApiWhitelistGuard {
         @SuppressWarnings("unchecked")
         WalkResult collectCallers() {
             final AtomicBoolean failed = new AtomicBoolean(false);
+            final AtomicBoolean sawInternalService = new AtomicBoolean(false);
             try {
                 Function<java.util.stream.Stream<?>, List<Class<?>>> fn = stream -> stream
                         .map(frame -> {
@@ -509,13 +533,20 @@ public final class ApiWhitelistGuard {
                                 throw new IllegalStateException("StackFrame reflection failed", t);
                             }
                         })
+                        .peek(cls -> {
+                            if (cls != null
+                                    && cls.getClassLoader() == AERO_CLASS_LOADER
+                                    && isAeroServiceOriginFrame(cls.getName())) {
+                                sawInternalService.set(true);
+                            }
+                        })
                         .filter(cls -> cls != null && !isTrustedPlumbingFrame(cls))
                         .collect(Collectors.<Class<?>>toList());
                 List<Class<?>> found = (List<Class<?>>) walkMethod.invoke(walker, fn);
                 if (failed.get() || found == null) {
                     return WalkResult.failed();
                 }
-                return WalkResult.ok(found);
+                return WalkResult.ok(found, sawInternalService.get());
             } catch (Throwable ignored) {
                 return WalkResult.failed();
             }
@@ -524,18 +555,20 @@ public final class ApiWhitelistGuard {
         static final class WalkResult {
             final List<Class<?>> callers;
             final boolean failed;
+            final boolean sawVerifiedInternalAero;
 
-            private WalkResult(List<Class<?>> callers, boolean failed) {
+            private WalkResult(List<Class<?>> callers, boolean failed, boolean sawVerifiedInternalAero) {
                 this.callers = callers;
                 this.failed = failed;
+                this.sawVerifiedInternalAero = sawVerifiedInternalAero;
             }
 
-            static WalkResult ok(List<Class<?>> callers) {
-                return new WalkResult(callers, false);
+            static WalkResult ok(List<Class<?>> callers, boolean sawVerifiedInternalAero) {
+                return new WalkResult(callers, false, sawVerifiedInternalAero);
             }
 
             static WalkResult failed() {
-                return new WalkResult(Collections.<Class<?>>emptyList(), true);
+                return new WalkResult(Collections.<Class<?>>emptyList(), true, false);
             }
         }
     }
