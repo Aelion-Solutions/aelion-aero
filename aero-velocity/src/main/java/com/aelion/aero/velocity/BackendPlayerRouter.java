@@ -1,5 +1,6 @@
 package com.aelion.aero.velocity;
 
+import com.aelion.aero.common.Permissions;
 import com.aelion.aero.common.control.BackendKickFallbackPolicy;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
@@ -11,6 +12,7 @@ import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.event.player.PlayerChooseInitialServerEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
+import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import java.util.Optional;
 import java.util.UUID;
@@ -20,8 +22,9 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.slf4j.Logger;
 
 /**
- * Routes new logins using the live Aero registry, blocks logins while proxy is draining, and
- * redirects non-moderation backend disconnects/crashes to a healthy Aero lobby.
+ * Routes new logins using the live Aero registry, blocks logins while proxy is draining,
+ * enforces draining/maintenance gating on mid-session backend switches, and redirects
+ * infrastructure backend disconnects/crashes to a healthy Aero lobby.
  */
 final class BackendPlayerRouter {
 
@@ -29,6 +32,10 @@ final class BackendPlayerRouter {
     private static final short EARLY_PRIORITY = 16383;
     private static final Component DRAIN_DENY = Component.text(
             "This proxy is restarting. Please reconnect shortly.",
+            NamedTextColor.YELLOW
+    );
+    private static final Component BACKEND_MAINTENANCE_DENY = Component.text(
+            "That server is currently draining or in maintenance.",
             NamedTextColor.YELLOW
     );
     private static final Component FALLBACK_NOTICE = Component.text(
@@ -83,12 +90,13 @@ final class BackendPlayerRouter {
 
     @Subscribe
     public void onServerConnected(ServerConnectedEvent event) {
-        if (joinQueueService != null
-                && event.getPlayer() != null
-                && event.getPreviousServer().isPresent()) {
-            joinQueueService.removePlayer(
-                    event.getPlayer().getUniqueId(),
-                    JoinQueueService.RemovalReason.SERVER_SWITCH);
+        if (joinQueueService == null || event.getPlayer() == null) {
+            return;
+        }
+        UUID uuid = event.getPlayer().getUniqueId();
+        joinQueueService.releaseInFlightReservation(uuid);
+        if (event.getPreviousServer().isPresent()) {
+            joinQueueService.removePlayer(uuid, JoinQueueService.RemovalReason.SERVER_SWITCH);
         }
     }
 
@@ -103,18 +111,51 @@ final class BackendPlayerRouter {
         event.setInitialServer(target.get());
     }
 
+    /**
+     * Enforce draining / maintenance state on ALL backend connections (including mid-session
+     * {@code /server}, lobby signs, and BungeeCord {@code Connect} plugin messages).
+     */
+    @Subscribe(priority = EARLY_PRIORITY)
+    public void onServerPreConnect(ServerPreConnectEvent event) {
+        if (event.getPlayer() == null || !event.getResult().isAllowed()) {
+            return;
+        }
+        Optional<RegisteredServer> targetOpt = event.getResult().getServer();
+        if (targetOpt.isEmpty()) {
+            return;
+        }
+        String targetName = targetOpt.get().getServerInfo().getName();
+        if (!registryService.isBackendDraining(targetName)) {
+            return;
+        }
+        if (Permissions.allowsMaintenanceBypass(event.getPlayer()::hasPermission)) {
+            return;
+        }
+        if (event.getPreviousServer() == null) {
+            Optional<RegisteredServer> fallback = registryService.resolveInitialServer(targetName);
+            if (fallback.isPresent()) {
+                event.setResult(ServerPreConnectEvent.ServerResult.allowed(fallback.get()));
+                return;
+            }
+        } else {
+            event.getPlayer().sendMessage(BACKEND_MAINTENANCE_DENY);
+        }
+        event.setResult(ServerPreConnectEvent.ServerResult.denied());
+    }
+
     @Subscribe
     public void onKickedFromServer(KickedFromServerEvent event) {
         if (registryService.isProxyDraining()) {
             return;
         }
+        String kickedFromName = event.getServer().getServerInfo().getName();
         String plainReason = event.getServerKickReason()
                 .map(PlainTextComponentSerializer.plainText()::serialize)
                 .orElse("");
-        if (!BackendKickFallbackPolicy.shouldFallback(plainReason)) {
+        boolean backendDraining = registryService.isBackendDraining(kickedFromName);
+        if (!BackendKickFallbackPolicy.shouldFallback(plainReason, backendDraining)) {
             return;
         }
-        String kickedFromName = event.getServer().getServerInfo().getName();
         Optional<RegisteredServer> fallback = registryService.resolveInitialServer(kickedFromName);
         if (fallback.isEmpty()) {
             return;

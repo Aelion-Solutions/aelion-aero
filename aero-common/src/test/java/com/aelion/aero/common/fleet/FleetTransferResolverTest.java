@@ -55,6 +55,21 @@ class FleetTransferResolverTest {
     }
 
     @Test
+    void pickJoinableMemberSkipsFullServers() {
+        FleetServerSnapshot full = server("1", "Full", "full", true, 20);
+        FleetServerSnapshot open = server("2", "Open", "open", true, 19);
+        FleetGroupSnapshot group = new FleetGroupSnapshot(
+                "g1", "Group", "ACTIVE", 39, 40, 2, "ok",
+                Arrays.asList(full, open));
+        assertSame(open, FleetTransferResolver.pickJoinableMember(group));
+
+        FleetGroupSnapshot allFull = new FleetGroupSnapshot(
+                "g1", "Group", "ACTIVE", 20, 20, 1, "ok",
+                Collections.singletonList(full));
+        assertNull(FleetTransferResolver.pickJoinableMember(allFull));
+    }
+
+    @Test
     void proxyNameFallsBackToName() {
         FleetServerSnapshot withProxy = server("1", "Lobby", "lobby_1", true, 0);
         assertEquals("lobby_1", FleetTransferResolver.proxyNameOf(withProxy));

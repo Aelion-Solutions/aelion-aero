@@ -53,7 +53,7 @@ public final class AeroPaperPlugin extends JavaPlugin {
         }
     }
 
-    public AeroConfig aeroConfig() {
+    private AeroConfig aeroConfig() {
         return bootstrap.config();
     }
 

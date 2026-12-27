@@ -57,4 +57,66 @@ class AeroEventsTest {
         assertEquals(0, exit.getCountdownSeconds());
         assertNull(exit.getTargetGroup());
     }
+
+    @Test
+    void externalClassLoaderCannotConstructForgedEventsAndMotdIsSanitized() throws Exception {
+        ClassLoader spoofLoader = new ClassLoader(AeroEventsTest.class.getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (ForgedEventCaller.class.getName().equals(name)) {
+                    String res = name.replace('.', '/') + ".class";
+                    try (java.io.InputStream in = getParent().getResourceAsStream(res)) {
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                        byte[] bytes = out.toByteArray();
+                        Class<?> c = defineClass(name, bytes, 0, bytes.length);
+                        if (resolve) {
+                            resolveClass(c);
+                        }
+                        return c;
+                    } catch (Exception e) {
+                        throw new ClassNotFoundException(name, e);
+                    }
+                }
+                return super.loadClass(name, resolve);
+            }
+        };
+        Class<?> spoofCls = spoofLoader.loadClass(ForgedEventCaller.class.getName());
+        Runnable forgeFleet = (Runnable) spoofCls.getConstructor(boolean.class).newInstance(Boolean.TRUE);
+        Runnable forgeDrain = (Runnable) spoofCls.getConstructor(boolean.class).newInstance(Boolean.FALSE);
+        assertThrows(SecurityException.class, forgeFleet::run);
+        assertThrows(SecurityException.class, forgeDrain::run);
+
+        // MotdTracker sanitization caps length and strips NUL/control chars while preserving newlines.
+        StringBuilder hugeMotd = new StringBuilder("Line1\u0000\u0007\n");
+        for (int i = 0; i < 1000; i++) {
+            hugeMotd.append('A');
+        }
+        String sanitized = MotdTracker.sanitizeMotd(hugeMotd.toString());
+        assertEquals(MotdTracker.MAX_MOTD_LENGTH, sanitized.length());
+        assertFalse(sanitized.contains("\u0000"));
+        assertFalse(sanitized.contains("\u0007"));
+        assertTrue(sanitized.startsWith("Line1\n"));
+    }
+
+    public static final class ForgedEventCaller implements Runnable {
+        private final boolean fleet;
+
+        public ForgedEventCaller(boolean fleet) {
+            this.fleet = fleet;
+        }
+
+        @Override
+        public void run() {
+            if (fleet) {
+                new AeroFleetUpdateEvent(FleetSnapshot.empty());
+            } else {
+                new AeroDrainEvent(true, "forged", 0, null);
+            }
+        }
+    }
 }

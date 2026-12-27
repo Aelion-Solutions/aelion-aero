@@ -149,6 +149,18 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
         if (!plugin.isEnabled()) {
             return;
         }
+        AeroConfig cfg = configRef.get();
+        if (cfg != null) {
+            AeroConfig.ApiWhitelistConfig wl = cfg.apiWhitelist();
+            if (wl != null
+                    && wl.enabled()
+                    && wl.mode() == AeroConfig.ApiWhitelistConfig.Mode.ENFORCE
+                    && !wl.allowReadWithoutWhitelist()) {
+                // Do not leak fleet snapshots onto Bukkit's globally observable event bus when
+                // read access requires explicit whitelist authorization.
+                return;
+            }
+        }
         if (Bukkit.isPrimaryThread()) {
             plugin.getServer().getPluginManager().callEvent(new AeroFleetUpdateEvent(snapshot));
             return;
@@ -264,13 +276,13 @@ public final class BukkitFleetService implements AeroFleetService, PluginMessage
 
     @Override
     public void addFleetListener(Consumer<FleetSnapshot> listener) {
-        whitelistGuard.checkAccess("addFleetListener", true);
+        whitelistGuard.checkAccess("addFleetListener", false);
         cache.addListener(listener);
     }
 
     @Override
     public void removeFleetListener(Consumer<FleetSnapshot> listener) {
-        whitelistGuard.checkAccess("removeFleetListener", true);
+        whitelistGuard.checkAccess("removeFleetListener", false);
         cache.removeListener(listener);
     }
 

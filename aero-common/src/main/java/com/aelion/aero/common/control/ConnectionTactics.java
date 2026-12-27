@@ -196,7 +196,8 @@ public final class ConnectionTactics {
             return picked;
         }
 
-        // Pass 5 (overflow fallback): allow unjoinable grouped lobbies/TRY, then any lobby/TRY/backend.
+        // Pass 5 (overflow fallback): allow unjoinable grouped/ungrouped LOBBY or TRY servers only.
+        // Never leak initial or fallback joins into arbitrary non-lobby BACKEND servers.
         picked = pickAmongGrouped(lobbies, rr, random, false);
         if (picked != null) {
             return picked;
@@ -210,24 +211,6 @@ public final class ConnectionTactics {
         }
         if (!tryRole.isEmpty()) {
             return tryRole.get(0).name();
-        }
-        for (Candidate c : candidates) {
-            if (c == null) {
-                continue;
-            }
-            String name = sanitize(c.name());
-            if (!name.isEmpty() && !excluded.contains(name) && c.isEffectivelyJoinable()) {
-                return c.name();
-            }
-        }
-        for (Candidate c : candidates) {
-            if (c == null) {
-                continue;
-            }
-            String name = sanitize(c.name());
-            if (!name.isEmpty() && !excluded.contains(name)) {
-                return c.name();
-            }
         }
         return null;
     }

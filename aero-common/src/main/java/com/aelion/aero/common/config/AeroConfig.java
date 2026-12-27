@@ -117,7 +117,7 @@ public final class AeroConfig {
         try {
             java.net.URI uri = java.net.URI.create(panelUrl);
             String host = uri.getHost();
-            return Strings.isBlank(host) ? panelUrl : host;
+            return Strings.isBlank(host) ? "(invalid host)" : host;
         } catch (IllegalArgumentException e) {
             return "(invalid url)";
         }
@@ -395,11 +395,13 @@ public final class AeroConfig {
         public static final boolean DEFAULT_ENABLED = true;
         public static final int DEFAULT_MAX_WAIT_SECONDS = 45;
         public static final int DEFAULT_MAX_QUEUE_SIZE = 200;
+        public static final int DEFAULT_MAX_PER_GROUP_SIZE = 100;
         public static final long DEFAULT_ACTIONBAR_INTERVAL_MS = 1500L;
 
         private final boolean enabled;
         private final int maxWaitSeconds;
         private final int maxQueueSize;
+        private final int maxPerGroupSize;
         private final long actionbarIntervalMs;
 
         public JoinQueueConfig(
@@ -408,9 +410,23 @@ public final class AeroConfig {
                 int maxQueueSize,
                 long actionbarIntervalMs
         ) {
+            this(enabled, maxWaitSeconds, maxQueueSize,
+                    Math.min(DEFAULT_MAX_PER_GROUP_SIZE, maxQueueSize < 1 ? 1 : maxQueueSize),
+                    actionbarIntervalMs);
+        }
+
+        public JoinQueueConfig(
+                boolean enabled,
+                int maxWaitSeconds,
+                int maxQueueSize,
+                int maxPerGroupSize,
+                long actionbarIntervalMs
+        ) {
             this.enabled = enabled;
             this.maxWaitSeconds = maxWaitSeconds < 1 ? 1 : maxWaitSeconds;
             this.maxQueueSize = maxQueueSize < 1 ? 1 : maxQueueSize;
+            int clampedGroup = maxPerGroupSize < 1 ? 1 : maxPerGroupSize;
+            this.maxPerGroupSize = Math.min(clampedGroup, this.maxQueueSize);
             this.actionbarIntervalMs = actionbarIntervalMs < 250L ? 250L : actionbarIntervalMs;
         }
 
@@ -419,6 +435,7 @@ public final class AeroConfig {
                     DEFAULT_ENABLED,
                     DEFAULT_MAX_WAIT_SECONDS,
                     DEFAULT_MAX_QUEUE_SIZE,
+                    DEFAULT_MAX_PER_GROUP_SIZE,
                     DEFAULT_ACTIONBAR_INTERVAL_MS);
         }
 
@@ -434,6 +451,10 @@ public final class AeroConfig {
             return maxQueueSize;
         }
 
+        public int maxPerGroupSize() {
+            return maxPerGroupSize;
+        }
+
         public long actionbarIntervalMs() {
             return actionbarIntervalMs;
         }
@@ -445,8 +466,10 @@ public final class AeroConfig {
             boolean enabled = boolVal(map.get("enabled"), DEFAULT_ENABLED);
             int maxWait = intVal(map.get("max-wait-seconds"), DEFAULT_MAX_WAIT_SECONDS);
             int maxSize = intVal(map.get("max-queue-size"), DEFAULT_MAX_QUEUE_SIZE);
+            int maxPerGroup = intVal(map.get("max-per-group-queue-size"),
+                    Math.min(DEFAULT_MAX_PER_GROUP_SIZE, maxSize < 1 ? 1 : maxSize));
             long intervalMs = longVal(map.get("actionbar-interval-ms"), DEFAULT_ACTIONBAR_INTERVAL_MS);
-            return new JoinQueueConfig(enabled, maxWait, maxSize, intervalMs);
+            return new JoinQueueConfig(enabled, maxWait, maxSize, maxPerGroup, intervalMs);
         }
 
         private static int intVal(Object value, int defaultValue) {

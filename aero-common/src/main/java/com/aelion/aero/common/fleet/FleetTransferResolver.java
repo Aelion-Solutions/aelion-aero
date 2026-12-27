@@ -78,7 +78,7 @@ public final class FleetTransferResolver {
         }
         List<FleetServerSnapshot> joinable = new ArrayList<>();
         for (FleetServerSnapshot m : group.members()) {
-            if (m != null && m.joinable()) {
+            if (m != null && m.joinable() && (m.maxPlayers() <= 0 || m.currentPlayers() < m.maxPlayers())) {
                 joinable.add(m);
             }
         }

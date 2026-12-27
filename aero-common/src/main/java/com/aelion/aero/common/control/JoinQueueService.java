@@ -25,6 +25,10 @@ import java.util.function.Supplier;
  */
 public final class JoinQueueService {
 
+    /** Default TTL for in-flight transfer capacity reservations across concurrent flushes. */
+    public static final long DEFAULT_RESERVATION_TTL_MS = 5_000L;
+    private static final int MAX_GROUP_DISPLAY_LENGTH = 64;
+
     public enum RemovalReason {
         DISCONNECT,
         SERVER_SWITCH,
@@ -156,10 +160,27 @@ public final class JoinQueueService {
                 String groupKey,
                 Map<String, Integer> virtualAdded
         );
+
+        /**
+         * Resolve {@code groupKey} to its canonical group key (e.g., panel {@code groupId}) so
+         * callers passing {@code groupId} and {@code groupName} share a single FIFO deque, or
+         * return {@code null} when {@code groupKey} does not match any known fleet/registry group.
+         */
+        default String resolveCanonicalGroupKey(String groupKey) {
+            return Strings.isBlank(groupKey) ? null : groupKey.trim();
+        }
+
+        /**
+         * Optional human-friendly display name for {@code groupKey}.
+         */
+        default String resolveDisplayGroupName(String groupKey) {
+            return Strings.isBlank(groupKey) ? "" : groupKey.trim();
+        }
     }
 
     private static final class QueueEntry {
         final UUID playerId;
+        final String canonicalGroup;
         final String displayGroup;
         final String normalizedGroup;
         final long enqueuedAtMs;
@@ -168,12 +189,14 @@ public final class JoinQueueService {
 
         QueueEntry(
                 UUID playerId,
+                String canonicalGroup,
                 String displayGroup,
                 String normalizedGroup,
                 long enqueuedAtMs,
                 long expiresAtMs
         ) {
             this.playerId = playerId;
+            this.canonicalGroup = canonicalGroup;
             this.displayGroup = displayGroup;
             this.normalizedGroup = normalizedGroup;
             this.enqueuedAtMs = enqueuedAtMs;
@@ -182,15 +205,29 @@ public final class JoinQueueService {
         }
     }
 
+    private static final class InFlightReservation {
+        final UUID playerId;
+        final String sanitizedServer;
+        final long expiresAtMs;
+
+        InFlightReservation(UUID playerId, String sanitizedServer, long expiresAtMs) {
+            this.playerId = playerId;
+            this.sanitizedServer = sanitizedServer;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
     private static final class PendingTransfer {
         final UUID playerId;
         final String group;
         final String targetServer;
+        final String sanitizedServer;
 
-        PendingTransfer(UUID playerId, String group, String targetServer) {
+        PendingTransfer(UUID playerId, String group, String targetServer, String sanitizedServer) {
             this.playerId = playerId;
             this.group = group;
             this.targetServer = targetServer;
+            this.sanitizedServer = sanitizedServer;
         }
     }
 
@@ -218,14 +255,16 @@ public final class JoinQueueService {
     private final Bridge bridge;
     private final LongSupplier clockMs;
     private final Random random;
+    private final long reservationTtlMs;
     private final ConnectionTactics.RoundRobinState roundRobin = new ConnectionTactics.RoundRobinState();
 
     private final Object lock = new Object();
     private final Map<String, Deque<QueueEntry>> queuesByGroup = new LinkedHashMap<String, Deque<QueueEntry>>();
     private final Map<UUID, QueueEntry> byPlayer = new HashMap<UUID, QueueEntry>();
+    private final Map<UUID, InFlightReservation> inFlightByPlayer = new HashMap<UUID, InFlightReservation>();
 
     public JoinQueueService(Supplier<AeroConfig.JoinQueueConfig> configSupplier, Bridge bridge) {
-        this(configSupplier, bridge, System::currentTimeMillis, null);
+        this(configSupplier, bridge, System::currentTimeMillis, null, DEFAULT_RESERVATION_TTL_MS);
     }
 
     public JoinQueueService(
@@ -234,14 +273,26 @@ public final class JoinQueueService {
             LongSupplier clockMs,
             Random random
     ) {
+        this(configSupplier, bridge, clockMs, random, DEFAULT_RESERVATION_TTL_MS);
+    }
+
+    public JoinQueueService(
+            Supplier<AeroConfig.JoinQueueConfig> configSupplier,
+            Bridge bridge,
+            LongSupplier clockMs,
+            Random random,
+            long reservationTtlMs
+    ) {
         this.configSupplier = configSupplier;
         this.bridge = bridge;
         this.clockMs = clockMs == null ? System::currentTimeMillis : clockMs;
         this.random = random;
+        this.reservationTtlMs = Math.max(250L, reservationTtlMs);
     }
 
     public static String formatActionBar(String group, int position) {
-        return "Queued for " + group + " (#" + position + ") — waiting for server...";
+        String safe = Strings.sanitizePlainChat(group, MAX_GROUP_DISPLAY_LENGTH);
+        return "Queued for " + safe + " (#" + position + ") — waiting for server...";
     }
 
     public boolean isEnabled() {
@@ -260,13 +311,24 @@ public final class JoinQueueService {
         if (playerId == null || Strings.isBlank(groupKey)) {
             return EnqueueResult.invalid();
         }
-        String displayGroup = groupKey.trim();
-        String normGroup = normalizeGroup(displayGroup);
+        if (bridge != null && !bridge.isPlayerOnline(playerId)) {
+            return EnqueueResult.invalid();
+        }
+
+        String canonicalGroup = resolveCanonicalGroup(groupKey);
+        if (Strings.isBlank(canonicalGroup)) {
+            return EnqueueResult.invalid();
+        }
+        String normGroup = normalizeGroup(canonicalGroup);
         if (normGroup.isEmpty()) {
             return EnqueueResult.invalid();
         }
-        if (bridge != null && !bridge.isPlayerOnline(playerId)) {
-            return EnqueueResult.invalid();
+        String rawDisplay = bridge != null ? bridge.resolveDisplayGroupName(groupKey) : groupKey.trim();
+        String displayGroup = Strings.sanitizePlainChat(
+                Strings.isBlank(rawDisplay) ? canonicalGroup : rawDisplay,
+                MAX_GROUP_DISPLAY_LENGTH);
+        if (displayGroup.isEmpty()) {
+            displayGroup = Strings.sanitizePlainChat(canonicalGroup, MAX_GROUP_DISPLAY_LENGTH);
         }
 
         long now = clockMs.getAsLong();
@@ -281,12 +343,18 @@ public final class JoinQueueService {
                     position = positionLocked(normGroup, playerId);
                     displayGroup = existing.displayGroup;
                 } else {
+                    Deque<QueueEntry> targetDeque = queuesByGroup.get(normGroup);
+                    int targetSize = targetDeque == null ? 0 : targetDeque.size();
+                    if (targetSize >= cfg.maxPerGroupSize()) {
+                        return EnqueueResult.full(cfg.maxPerGroupSize());
+                    }
                     removeLocked(playerId);
                     if (byPlayer.size() >= cfg.maxQueueSize()) {
                         return EnqueueResult.full(cfg.maxQueueSize());
                     }
                     QueueEntry created = new QueueEntry(
-                            playerId, displayGroup, normGroup, now, now + cfg.maxWaitSeconds() * 1000L);
+                            playerId, canonicalGroup, displayGroup, normGroup,
+                            now, now + cfg.maxWaitSeconds() * 1000L);
                     created.lastActionBarAtMs = now;
                     enqueueLocked(created);
                     position = positionLocked(normGroup, playerId);
@@ -295,8 +363,13 @@ public final class JoinQueueService {
                 if (byPlayer.size() >= cfg.maxQueueSize()) {
                     return EnqueueResult.full(cfg.maxQueueSize());
                 }
+                Deque<QueueEntry> targetDeque = queuesByGroup.get(normGroup);
+                if (targetDeque != null && targetDeque.size() >= cfg.maxPerGroupSize()) {
+                    return EnqueueResult.full(cfg.maxPerGroupSize());
+                }
                 QueueEntry created = new QueueEntry(
-                        playerId, displayGroup, normGroup, now, now + cfg.maxWaitSeconds() * 1000L);
+                        playerId, canonicalGroup, displayGroup, normGroup,
+                        now, now + cfg.maxWaitSeconds() * 1000L);
                 created.lastActionBarAtMs = now;
                 enqueueLocked(created);
                 position = positionLocked(normGroup, playerId);
@@ -304,7 +377,7 @@ public final class JoinQueueService {
         }
 
         // Attempt an immediate flush in case a backend became joinable concurrently.
-        if (flushGroup(displayGroup) > 0 && !isQueued(playerId)) {
+        if (flushGroup(canonicalGroup) > 0 && !isQueued(playerId)) {
             return EnqueueResult.transferredImmediately(displayGroup);
         }
 
@@ -336,7 +409,7 @@ public final class JoinQueueService {
             for (Deque<QueueEntry> deque : queuesByGroup.values()) {
                 QueueEntry head = deque.peekFirst();
                 if (head != null) {
-                    groups.add(head.displayGroup);
+                    groups.add(head.canonicalGroup);
                 }
             }
         }
@@ -348,23 +421,44 @@ public final class JoinQueueService {
     }
 
     /**
+     * Notify that a previously transferred player completed connecting to a backend (or disconnected),
+     * releasing their in-flight capacity reservation immediately.
+     */
+    public void releaseInFlightReservation(UUID playerId) {
+        if (playerId == null) {
+            return;
+        }
+        synchronized (lock) {
+            inFlightByPlayer.remove(playerId);
+        }
+    }
+
+    /**
      * Dequeue FIFO players waiting for {@code groupKey} into currently joinable servers,
-     * distributing evenly via {@link ConnectionTactics}.
+     * distributing evenly via {@link ConnectionTactics} while preserving cross-flush in-flight
+     * capacity reservations and evicting expired heads inline without blocking valid waiters.
      */
     public int flushGroup(String groupKey) {
         if (bridge == null || Strings.isBlank(groupKey)) {
             return 0;
         }
-        String normGroup = normalizeGroup(groupKey);
+        String canonical = resolveCanonicalGroup(groupKey);
+        String normGroup = normalizeGroup(Strings.isBlank(canonical) ? groupKey : canonical);
+        if (normGroup.isEmpty()) {
+            return 0;
+        }
         List<PendingTransfer> transfers = new ArrayList<PendingTransfer>();
-        Map<String, Integer> virtualAdded = new HashMap<String, Integer>();
+        List<ChatNotice> timeoutNotices = new ArrayList<ChatNotice>();
 
         synchronized (lock) {
+            long now = clockMs.getAsLong();
+            pruneExpiredReservationsLocked(now);
             Deque<QueueEntry> deque = queuesByGroup.get(normGroup);
             if (deque == null || deque.isEmpty()) {
                 return 0;
             }
-            long now = clockMs.getAsLong();
+            Map<String, Integer> virtualAdded = snapshotInFlightCountsLocked();
+
             while (!deque.isEmpty()) {
                 QueueEntry head = deque.peekFirst();
                 if (head == null) {
@@ -376,13 +470,18 @@ public final class JoinQueueService {
                     continue;
                 }
                 if (now >= head.expiresAtMs) {
-                    // Leave expiry notification to tick() or handle cleanly right here?
-                    // Skip expired entries here so we don't transfer someone who already timed out.
-                    break;
+                    // Pop and expire inline so an expired head never stalls valid waiters behind it.
+                    deque.pollFirst();
+                    byPlayer.remove(head.playerId);
+                    timeoutNotices.add(new ChatNotice(
+                            head.playerId,
+                            "§eQueue for §f" + head.displayGroup
+                                    + "§e timed out — no server became available."));
+                    continue;
                 }
                 List<ConnectionTactics.Candidate> candidates =
-                        bridge.joinableCandidatesForGroup(head.displayGroup, virtualAdded);
-                ConnectionTactics.Candidate picked = pickJoinableCandidate(candidates, head.displayGroup);
+                        bridge.joinableCandidatesForGroup(head.canonicalGroup, virtualAdded);
+                ConnectionTactics.Candidate picked = pickJoinableCandidate(candidates, head.canonicalGroup);
                 if (picked == null) {
                     break;
                 }
@@ -392,21 +491,37 @@ public final class JoinQueueService {
                 String key = sanitizeServer(targetName);
                 Integer prev = virtualAdded.get(key);
                 virtualAdded.put(key, Integer.valueOf((prev == null ? 0 : prev.intValue()) + 1));
-                transfers.add(new PendingTransfer(head.playerId, head.displayGroup, targetName));
+                // Hold capacity reservation under lock until transfer completes or TTL expires.
+                inFlightByPlayer.put(
+                        head.playerId,
+                        new InFlightReservation(head.playerId, key, now + reservationTtlMs));
+                transfers.add(new PendingTransfer(head.playerId, head.displayGroup, targetName, key));
             }
             if (deque.isEmpty()) {
                 queuesByGroup.remove(normGroup);
             }
         }
 
+        for (ChatNotice notice : timeoutNotices) {
+            try {
+                bridge.sendChat(notice.playerId, notice.text);
+            } catch (RuntimeException ignored) {
+                // best effort
+            }
+        }
+
         int transferred = 0;
         for (PendingTransfer transfer : transfers) {
+            boolean ok = false;
             try {
-                if (bridge.transferPlayer(transfer.playerId, transfer.targetServer)) {
-                    transferred++;
-                }
+                ok = bridge.transferPlayer(transfer.playerId, transfer.targetServer);
             } catch (RuntimeException ignored) {
-                // Best effort; player already removed from queue to avoid loops.
+                ok = false;
+            }
+            if (ok) {
+                transferred++;
+            } else {
+                releaseInFlightReservation(transfer.playerId);
             }
         }
         return transferred;
@@ -424,6 +539,7 @@ public final class JoinQueueService {
         List<String> groupsToFlush = new ArrayList<String>();
 
         synchronized (lock) {
+            pruneExpiredReservationsLocked(now);
             if (queuesByGroup.isEmpty()) {
                 return;
             }
@@ -453,7 +569,7 @@ public final class JoinQueueService {
                 } else {
                     QueueEntry head = deque.peekFirst();
                     if (head != null) {
-                        groupsToFlush.add(head.displayGroup);
+                        groupsToFlush.add(head.canonicalGroup);
                     }
                 }
             }
@@ -502,7 +618,7 @@ public final class JoinQueueService {
     }
 
     /**
-     * Remove a player from whichever queue they are in.
+     * Remove a player from whichever queue they are in and release any in-flight reservation.
      *
      * @return group name the player was removed from, or {@code null} if not queued
      */
@@ -512,6 +628,7 @@ public final class JoinQueueService {
         }
         QueueEntry removed;
         synchronized (lock) {
+            inFlightByPlayer.remove(playerId);
             removed = removeLocked(playerId);
         }
         if (removed == null) {
@@ -566,8 +683,10 @@ public final class JoinQueueService {
         if (Strings.isBlank(groupKey)) {
             return 0;
         }
+        String canonical = resolveCanonicalGroup(groupKey);
+        String norm = normalizeGroup(Strings.isBlank(canonical) ? groupKey : canonical);
         synchronized (lock) {
-            Deque<QueueEntry> deque = queuesByGroup.get(normalizeGroup(groupKey));
+            Deque<QueueEntry> deque = queuesByGroup.get(norm);
             return deque == null ? 0 : deque.size();
         }
     }
@@ -582,7 +701,43 @@ public final class JoinQueueService {
         synchronized (lock) {
             queuesByGroup.clear();
             byPlayer.clear();
+            inFlightByPlayer.clear();
         }
+    }
+
+    private String resolveCanonicalGroup(String groupKey) {
+        if (Strings.isBlank(groupKey)) {
+            return null;
+        }
+        if (bridge == null) {
+            return groupKey.trim();
+        }
+        String canonical = bridge.resolveCanonicalGroupKey(groupKey.trim());
+        return Strings.isBlank(canonical) ? null : canonical.trim();
+    }
+
+    private void pruneExpiredReservationsLocked(long now) {
+        if (inFlightByPlayer.isEmpty()) {
+            return;
+        }
+        Iterator<Map.Entry<UUID, InFlightReservation>> it = inFlightByPlayer.entrySet().iterator();
+        while (it.hasNext()) {
+            InFlightReservation res = it.next().getValue();
+            if (res == null || now >= res.expiresAtMs) {
+                it.remove();
+            }
+        }
+    }
+
+    private Map<String, Integer> snapshotInFlightCountsLocked() {
+        Map<String, Integer> counts = new HashMap<String, Integer>();
+        for (InFlightReservation res : inFlightByPlayer.values()) {
+            if (res != null && !res.sanitizedServer.isEmpty()) {
+                Integer prev = counts.get(res.sanitizedServer);
+                counts.put(res.sanitizedServer, Integer.valueOf((prev == null ? 0 : prev.intValue()) + 1));
+            }
+        }
+        return counts;
     }
 
     private ConnectionTactics.Candidate pickJoinableCandidate(

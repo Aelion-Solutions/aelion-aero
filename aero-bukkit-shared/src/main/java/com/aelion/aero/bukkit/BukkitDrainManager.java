@@ -122,13 +122,15 @@ final class BukkitDrainManager implements Listener {
         remainingSeconds.set(countdown);
         final String template = Strings.isBlank(req.getMessage())
                 ? DEFAULT_WARNING_TEMPLATE
-                : req.getMessage().trim();
+                : Strings.sanitizeMessage(req.getMessage().trim(), 512, false);
         final String kickReason = Strings.isBlank(req.getKickMessage())
                 ? DEFAULT_KICK_MESSAGE
-                : req.getKickMessage().trim();
+                : Strings.sanitizeMessage(req.getKickMessage().trim(), 512, false);
         final String eventReason = Strings.isNotBlank(req.getReason())
-                ? req.getReason().trim()
-                : (Strings.isNotBlank(req.getMessage()) ? req.getMessage().trim() : "drain");
+                ? Strings.sanitizeMessage(req.getReason().trim(), 512, false)
+                : (Strings.isNotBlank(req.getMessage())
+                        ? Strings.sanitizeMessage(req.getMessage().trim(), 512, false)
+                        : "drain");
         this.denyMessage = kickReason;
         final String targetServer = Strings.isBlank(req.getTargetServer()) ? null : req.getTargetServer().trim();
         final String targetGroup = Strings.isBlank(req.getTargetGroup()) ? null : req.getTargetGroup().trim();
@@ -189,7 +191,7 @@ final class BukkitDrainManager implements Listener {
         cancelCountdown();
     }
 
-    @EventHandler(priority = EventPriority.HIGH)
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onLogin(PlayerLoginEvent event) {
         if (draining.get()) {
             event.disallow(PlayerLoginEvent.Result.KICK_OTHER, denyMessage);

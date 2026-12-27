@@ -8,15 +8,28 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.function.Consumer;
+import org.yaml.snakeyaml.LoaderOptions;
 
 /**
  * Loads {@link AeroConfig} from operator {@code config.yml} + identity {@code aero.ae}.
  */
 public final class AeroConfigLoader {
 
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    static final long MAX_CONFIG_FILE_BYTES = 256L * 1024L;
+    private static final ObjectMapper YAML = createBoundedYamlMapper();
 
     private AeroConfigLoader() {
+    }
+
+    static ObjectMapper createBoundedYamlMapper() {
+        LoaderOptions loaderOptions = new LoaderOptions();
+        loaderOptions.setAllowRecursiveKeys(false);
+        loaderOptions.setMaxAliasesForCollections(25);
+        loaderOptions.setCodePointLimit((int) MAX_CONFIG_FILE_BYTES);
+        YAMLFactory factory = YAMLFactory.builder()
+                .loaderOptions(loaderOptions)
+                .build();
+        return new ObjectMapper(factory);
     }
 
     /**
@@ -53,6 +66,10 @@ public final class AeroConfigLoader {
 
     @SuppressWarnings("unchecked")
     public static AeroConfig loadYaml(Path path) throws IOException {
+        long size = Files.size(path);
+        if (size > MAX_CONFIG_FILE_BYTES) {
+            throw new IOException("config.yml exceeds maximum allowed size (" + MAX_CONFIG_FILE_BYTES + " bytes)");
+        }
         try (InputStream in = Files.newInputStream(path)) {
             Map<String, Object> root = YAML.readValue(in, Map.class);
             return AeroConfig.fromMap(root);

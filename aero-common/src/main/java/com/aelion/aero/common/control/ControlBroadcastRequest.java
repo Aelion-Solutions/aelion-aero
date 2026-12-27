@@ -19,6 +19,11 @@ public final class ControlBroadcastRequest {
     public static final int DEFAULT_FADE_IN_MS = 300;
     public static final int DEFAULT_STAY_MS = 2500;
     public static final int DEFAULT_FADE_OUT_MS = 500;
+    public static final int MAX_TITLE_DURATION_MS = 60_000;
+    public static final int MAX_CHAT_LENGTH = 2048;
+    public static final int MAX_TITLE_LENGTH = 256;
+    public static final int MAX_ACTIONBAR_LENGTH = 256;
+    public static final int MAX_TARGET_PLAYERS = 1000;
 
     public enum Type {
         CHAT("chat"),
@@ -147,15 +152,26 @@ public final class ControlBroadcastRequest {
     }
 
     public int effectiveFadeInMs() {
-        return fadeInMs == null ? DEFAULT_FADE_IN_MS : Math.max(0, fadeInMs.intValue());
+        return clampDuration(fadeInMs, DEFAULT_FADE_IN_MS);
     }
 
     public int effectiveStayMs() {
-        return stayMs == null ? DEFAULT_STAY_MS : Math.max(0, stayMs.intValue());
+        return clampDuration(stayMs, DEFAULT_STAY_MS);
     }
 
     public int effectiveFadeOutMs() {
-        return fadeOutMs == null ? DEFAULT_FADE_OUT_MS : Math.max(0, fadeOutMs.intValue());
+        return clampDuration(fadeOutMs, DEFAULT_FADE_OUT_MS);
+    }
+
+    private static int clampDuration(Integer value, int defaultVal) {
+        if (value == null) {
+            return defaultVal;
+        }
+        int v = value.intValue();
+        if (v < 0) {
+            return 0;
+        }
+        return Math.min(v, MAX_TITLE_DURATION_MS);
     }
 
     /**
@@ -201,15 +217,50 @@ public final class ControlBroadcastRequest {
         if (parsed == null) {
             return "invalid broadcast type (expected chat, title, or actionbar)";
         }
+        if (targetPlayers != null && targetPlayers.size() > MAX_TARGET_PLAYERS) {
+            return "targetPlayers exceeds maximum of " + MAX_TARGET_PLAYERS;
+        }
         if (parsed == Type.TITLE) {
             if (Strings.isBlank(message) && Strings.isBlank(subtitle)) {
                 return "message or subtitle is required for title broadcast";
+            }
+            if (message != null && message.length() > MAX_TITLE_LENGTH) {
+                return "title message exceeds maximum length of " + MAX_TITLE_LENGTH;
+            }
+            if (subtitle != null && subtitle.length() > MAX_TITLE_LENGTH) {
+                return "subtitle exceeds maximum length of " + MAX_TITLE_LENGTH;
+            }
+            if (hasDisallowedControlChars(message, false) || hasDisallowedControlChars(subtitle, false)) {
+                return "title contains disallowed control characters";
             }
         } else {
             if (Strings.isBlank(message)) {
                 return "message is required";
             }
+            int maxLen = parsed == Type.CHAT ? MAX_CHAT_LENGTH : MAX_ACTIONBAR_LENGTH;
+            if (message.length() > maxLen) {
+                return parsed.wire() + " message exceeds maximum length of " + maxLen;
+            }
+            if (hasDisallowedControlChars(message, parsed == Type.CHAT)) {
+                return parsed.wire() + " message contains disallowed control characters";
+            }
         }
         return null;
+    }
+
+    private static boolean hasDisallowedControlChars(String value, boolean allowNewlines) {
+        if (value == null) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\n' && allowNewlines) {
+                continue;
+            }
+            if (c < 0x20 || c == 0x7F) {
+                return true;
+            }
+        }
+        return false;
     }
 }

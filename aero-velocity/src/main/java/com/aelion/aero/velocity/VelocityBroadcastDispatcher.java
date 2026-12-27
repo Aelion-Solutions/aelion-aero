@@ -9,14 +9,27 @@ import java.time.Duration;
 import java.util.Set;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
+import net.kyori.adventure.text.minimessage.tag.standard.StandardTags;
 import net.kyori.adventure.title.Title;
 
 /**
- * Native Adventure MiniMessage broadcast/title/actionbar dispatcher for Velocity.
+ * Native Adventure MiniMessage broadcast/title/actionbar dispatcher for Velocity,
+ * restricted to visual-only MiniMessage tags (no click, hover, insertion, selector, nbt, font).
  */
 final class VelocityBroadcastDispatcher {
 
-    private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
+    private static final MiniMessage SAFE_MINI_MESSAGE = MiniMessage.builder()
+            .tags(TagResolver.builder()
+                    .resolvers(
+                            StandardTags.color(),
+                            StandardTags.decorations(),
+                            StandardTags.gradient(),
+                            StandardTags.rainbow(),
+                            StandardTags.reset(),
+                            StandardTags.newline())
+                    .build())
+            .build();
 
     private final ProxyServer proxy;
 
@@ -64,6 +77,6 @@ final class VelocityBroadcastDispatcher {
         if (raw == null || raw.isEmpty()) {
             return Component.empty();
         }
-        return MINI_MESSAGE.deserialize(BroadcastText.toMiniMessage(raw));
+        return SAFE_MINI_MESSAGE.deserialize(BroadcastText.toSafeMiniMessage(raw));
     }
 }

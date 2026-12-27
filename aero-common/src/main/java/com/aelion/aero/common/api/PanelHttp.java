@@ -10,6 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Logger;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -27,6 +28,7 @@ import okhttp3.OkHttpClient;
  */
 public final class PanelHttp implements Closeable {
 
+    private static final Logger LOGGER = Logger.getLogger(PanelHttp.class.getName());
     private static final int MAX_IDLE_CONNECTIONS = 5;
     private static final long KEEP_ALIVE_MINUTES = 5L;
 
@@ -60,8 +62,13 @@ public final class PanelHttp implements Closeable {
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
-                .callTimeout(20, TimeUnit.SECONDS);
+                .callTimeout(20, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false);
         if (insecureSsl) {
+            LOGGER.warning("SECURITY WARNING: panel-insecure-ssl=true is enabled! "
+                    + "TLS certificate and hostname verification for Panel API calls are DISABLED. "
+                    + "Use only in local development environments.");
             applyInsecureSsl(builder);
         }
         return builder.build();

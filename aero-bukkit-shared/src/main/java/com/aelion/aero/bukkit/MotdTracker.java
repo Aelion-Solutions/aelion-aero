@@ -1,5 +1,6 @@
 package com.aelion.aero.bukkit;
 
+import com.aelion.aero.common.util.Strings;
 import java.util.concurrent.atomic.AtomicReference;
 import org.bukkit.Bukkit;
 import org.bukkit.event.EventHandler;
@@ -19,6 +20,7 @@ import org.bukkit.scheduler.BukkitTask;
  */
 public final class MotdTracker implements Listener {
 
+    public static final int MAX_MOTD_LENGTH = 512;
     private static final long REFRESH_INTERVAL_TICKS = 40L;
 
     private final AtomicReference<String> lastBaseMotd = new AtomicReference<String>("");
@@ -52,22 +54,28 @@ public final class MotdTracker implements Listener {
         }
     }
 
+    static String sanitizeMotd(String raw) {
+        return Strings.sanitizeMessage(raw, MAX_MOTD_LENGTH, true);
+    }
+
     void refreshFromServer() {
         String base = readServerMotd();
         if (base == null) {
             return;
         }
-        String previousBase = lastBaseMotd.getAndSet(base);
-        if (!base.equals(previousBase)) {
-            motd.set(base);
+        String sanitized = sanitizeMotd(base);
+        String previousBase = lastBaseMotd.getAndSet(sanitized);
+        if (!sanitized.equals(previousBase)) {
+            motd.set(sanitized);
         }
     }
 
     private void seedFromServer() {
         String base = readServerMotd();
         if (base != null) {
-            lastBaseMotd.set(base);
-            motd.set(base);
+            String sanitized = sanitizeMotd(base);
+            lastBaseMotd.set(sanitized);
+            motd.set(sanitized);
         }
     }
 
@@ -84,7 +92,7 @@ public final class MotdTracker implements Listener {
     public void onPing(ServerListPingEvent event) {
         String pingMotd = event.getMotd();
         if (pingMotd != null) {
-            motd.set(pingMotd);
+            motd.set(sanitizeMotd(pingMotd));
         }
     }
 }

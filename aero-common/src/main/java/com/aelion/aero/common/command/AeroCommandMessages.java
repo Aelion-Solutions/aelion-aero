@@ -346,10 +346,8 @@ public final class AeroCommandMessages {
     }
 
     public static String pingHttpError(int statusCode, String bodySummary) {
-        String detail = Strings.isBlank(bodySummary)
-                ? ""
-                : " — " + truncate(bodySummary, 120);
-        return AeroCommandStyle.error("Panel error HTTP " + statusCode + detail);
+        // Do not reflect raw upstream Panel HTTP response bodies into player chat.
+        return AeroCommandStyle.error("Panel error HTTP " + statusCode);
     }
 
     public static String pingFailed(String detail) {

@@ -22,6 +22,7 @@ import com.aelion.aero.common.control.ControlPlayerEntry;
 import com.aelion.aero.common.control.ProxyBackendRole;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -64,14 +65,17 @@ public final class BukkitAeroBootstrap {
     private final ConnectionTactics.RoundRobinState sendRoundRobin = new ConnectionTactics.RoundRobinState();
 
     public BukkitAeroBootstrap(JavaPlugin plugin) {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.<init>");
         this.plugin = plugin;
     }
 
     public AtomicReference<AeroConfig> configRef() {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.configRef");
         return configRef;
     }
 
     public AeroConfig config() {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.config");
         return configRef.get();
     }
 
@@ -80,12 +84,14 @@ public final class BukkitAeroBootstrap {
     }
 
     public PanelClient panelClient() {
-        AeroConfig cfg = config();
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.panelClient");
+        AeroConfig cfg = configRef.get();
         PanelHttp http = getOrCreatePanelHttp(cfg);
         return http == null ? null : http.panelClient(cfg);
     }
 
     public boolean enableWithClassicCommands() {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.enableWithClassicCommands");
         if (!enableFleetOnly()) {
             return false;
         }
@@ -106,6 +112,7 @@ public final class BukkitAeroBootstrap {
      *         and server shutdown was requested
      */
     public boolean enableFleetOnly() {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.enableFleetOnly");
         disabled = false;
         ready.set(false);
         loadConfigIntoRef(false);
@@ -150,7 +157,7 @@ public final class BukkitAeroBootstrap {
                 AeroFleetService.class,
                 fleetService,
                 plugin,
-                ServicePriority.Normal);
+                ServicePriority.Highest);
         motdTracker = new MotdTracker(plugin);
         telemetryCollector = new ServerTelemetryCollector(plugin);
         drainManager = new BukkitDrainManager(
@@ -184,6 +191,7 @@ public final class BukkitAeroBootstrap {
     }
 
     public void disable() {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.disable");
         disabled = true;
         ready.set(false);
         if (drainManager != null) {
@@ -230,6 +238,7 @@ public final class BukkitAeroBootstrap {
     }
 
     public void reloadAeroConfig() throws IOException {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.reloadAeroConfig");
         loadConfigIntoRef(true);
         ensureRuntime();
         restartControlServer();
@@ -245,7 +254,8 @@ public final class BukkitAeroBootstrap {
             // Keep Bukkit's FileConfiguration in sync for any callers of getConfig().
             plugin.reloadConfig();
         } catch (Exception e) {
-            plugin.getLogger().log(Level.SEVERE, "Failed to load Aero config: " + e.getMessage(), e);
+            plugin.getLogger().log(Level.SEVERE,
+                    "Failed to load Aero config: " + Strings.sanitizeForLog(e.getMessage(), 256));
             AeroConfig fallback = BukkitConfigBridge.fromBukkitMerged(
                     plugin.getDataFolder().toPath(),
                     plugin.getConfig());
@@ -442,6 +452,7 @@ public final class BukkitAeroBootstrap {
     }
 
     public AeroCommandService.ActionResult sendPlayers(String sourceSelector, String targetSelector) {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.sendPlayers");
         if (!"all".equalsIgnoreCase(sourceSelector == null ? "" : sourceSelector.trim())) {
             return AeroCommandService.ActionResult.error(
                     "Server/group source selectors are only available on proxy (/ae send). Use /aes send all <target>.");
@@ -517,6 +528,7 @@ public final class BukkitAeroBootstrap {
     }
 
     public AeroCommandService.ActionResult drainTarget(DrainCommandArgs.DrainRequest request) {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.drainTarget");
         final BukkitDrainManager drain = drainManager;
         if (drain == null || !plugin.isEnabled()) {
             return AeroCommandService.ActionResult.error("Drain manager unavailable.");
@@ -553,6 +565,7 @@ public final class BukkitAeroBootstrap {
     }
 
     public AeroCommandService.ActionResult setMaintenance(DrainCommandArgs.MaintenanceRequest request) {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.setMaintenance");
         LocalServerState state = localState;
         if (state == null) {
             return AeroCommandService.ActionResult.error("Local state unavailable.");
@@ -571,6 +584,7 @@ public final class BukkitAeroBootstrap {
     }
 
     public AeroCommandService.ActionResult broadcast(ControlBroadcastRequest request) {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.broadcast");
         BukkitBroadcastDispatcher dispatcher = broadcastDispatcher;
         if (dispatcher == null || !plugin.isEnabled()) {
             return AeroCommandService.ActionResult.error("Broadcast dispatcher unavailable.");

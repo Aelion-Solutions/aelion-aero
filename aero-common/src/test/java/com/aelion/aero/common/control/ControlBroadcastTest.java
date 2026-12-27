@@ -133,4 +133,60 @@ class ControlBroadcastTest {
         assertEquals("actionbar", node.path("type").asText());
         assertTrue(node.path("targeted").asBoolean());
     }
+
+    @Test
+    void safeMiniMessageStripsInteractiveAndDangerousTagsWhileKeepingVisualStyling() {
+        String payload = "<click:run_command:/op evil><gold><bold>Alert</bold></click>"
+                + " <click:open_url:'https://evil.example'>Click</click>"
+                + " <hover:show_text:'<red>trick'>Hover</hover>"
+                + " <selector:@a><nbt:block:0 0 0:Items><insertion:cmd><font:alt>Clean</font>";
+        String safe = BroadcastText.toSafeMiniMessage(payload);
+        assertFalse(safe.contains("<click"));
+        assertFalse(safe.contains("</click"));
+        assertFalse(safe.contains("<hover"));
+        assertFalse(safe.contains("<selector"));
+        assertFalse(safe.contains("<nbt"));
+        assertFalse(safe.contains("<insertion"));
+        assertFalse(safe.contains("<font"));
+        assertTrue(safe.contains("<gold><bold>Alert</bold>"));
+        assertTrue(safe.contains("Clean"));
+    }
+
+    @Test
+    void validationEnforcesLengthTargetAndDurationBounds() {
+        StringBuilder longChat = new StringBuilder();
+        for (int i = 0; i < ControlBroadcastRequest.MAX_CHAT_LENGTH + 1; i++) {
+            longChat.append('x');
+        }
+        assertNotNull(ControlBroadcastRequest.chat(longChat.toString()).validate());
+
+        StringBuilder longTitle = new StringBuilder();
+        for (int i = 0; i < ControlBroadcastRequest.MAX_TITLE_LENGTH + 1; i++) {
+            longTitle.append('t');
+        }
+        assertNotNull(ControlBroadcastRequest.title(longTitle.toString(), "sub").validate());
+        assertNotNull(ControlBroadcastRequest.actionBar(longTitle.toString()).validate());
+
+        // Control chars rejected
+        assertNotNull(ControlBroadcastRequest.chat("bad\u0000text").validate());
+        assertNotNull(ControlBroadcastRequest.actionBar("line1\nline2").validate());
+
+        // Title durations clamped to MAX_TITLE_DURATION_MS
+        ControlBroadcastRequest extremeTitle = ControlBroadcastRequest.title("Hi", "Sub");
+        extremeTitle.setFadeInMs(Integer.MAX_VALUE);
+        extremeTitle.setStayMs(Integer.MAX_VALUE);
+        extremeTitle.setFadeOutMs(-50);
+        assertEquals(ControlBroadcastRequest.MAX_TITLE_DURATION_MS, extremeTitle.effectiveFadeInMs());
+        assertEquals(ControlBroadcastRequest.MAX_TITLE_DURATION_MS, extremeTitle.effectiveStayMs());
+        assertEquals(0, extremeTitle.effectiveFadeOutMs());
+
+        // Target players cap
+        java.util.List<String> tooManyTargets = new java.util.ArrayList<String>();
+        for (int i = 0; i < ControlBroadcastRequest.MAX_TARGET_PLAYERS + 1; i++) {
+            tooManyTargets.add("player" + i);
+        }
+        ControlBroadcastRequest targeted = ControlBroadcastRequest.chat("Hello");
+        targeted.setTargetPlayers(tooManyTargets);
+        assertNotNull(targeted.validate());
+    }
 }

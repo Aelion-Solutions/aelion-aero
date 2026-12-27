@@ -1,8 +1,11 @@
 package com.aelion.aero.common.control;
 
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Pure-Java MiniMessage / legacy ({@code &} / {@code §}) formatting converter used across
@@ -11,6 +14,29 @@ import java.util.Map;
 public final class BroadcastText {
 
     private static final Map<String, String> TAG_TO_LEGACY = new HashMap<String, String>();
+    private static final Set<String> DISALLOWED_MINI_TAGS = new HashSet<String>(Arrays.asList(
+            "click",
+            "hover",
+            "insertion",
+            "insert",
+            "selector",
+            "sel",
+            "nbt",
+            "data",
+            "score",
+            "font",
+            "key",
+            "keybind",
+            "lang",
+            "tr",
+            "translate",
+            "translatable",
+            "lang_or",
+            "tr_or",
+            "translate_or",
+            "head",
+            "sprite"
+    ));
 
     static {
         TAG_TO_LEGACY.put("black", "§0");
@@ -46,6 +72,87 @@ public final class BroadcastText {
     }
 
     private BroadcastText() {
+    }
+
+    /**
+     * Converts legacy codes to MiniMessage AND strips interactive / unsafe MiniMessage tags
+     * ({@code <click>}, {@code <hover>}, {@code <insertion>}, {@code <selector>}, {@code <nbt>},
+     * {@code <score>}, {@code <font>}, {@code <keybind>}, {@code <translatable>}) and C0 control
+     * characters so broadcast messages cannot inject commands, phishing URLs, or selectors.
+     */
+    public static String toSafeMiniMessage(String input) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
+        return stripUnsafeMiniMessageTags(toMiniMessage(input));
+    }
+
+    /**
+     * Strips disallowed interactive/dangerous MiniMessage tags while preserving visual formatting
+     * tags (colors, decorations, gradients, rainbow, reset, newline) and inner text.
+     */
+    public static String stripUnsafeMiniMessageTags(String input) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(input.length());
+        int len = input.length();
+        for (int i = 0; i < len; i++) {
+            char c = input.charAt(i);
+            if (c < 0x20 && c != '\n') {
+                continue;
+            }
+            if (c == 0x7F) {
+                continue;
+            }
+            if (c == '<') {
+                int close = findTagClose(input, i + 1);
+                if (close > i + 1) {
+                    String inner = input.substring(i + 1, close).trim();
+                    if (isDisallowedMiniTag(inner)) {
+                        i = close;
+                        continue;
+                    }
+                }
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    private static int findTagClose(String input, int start) {
+        boolean inSingle = false;
+        boolean inDouble = false;
+        for (int i = start; i < input.length(); i++) {
+            char ch = input.charAt(i);
+            if (ch == '\\' && (inSingle || inDouble) && i + 1 < input.length()) {
+                i++;
+                continue;
+            }
+            if (ch == '\'' && !inDouble) {
+                inSingle = !inSingle;
+            } else if (ch == '"' && !inSingle) {
+                inDouble = !inDouble;
+            } else if (ch == '>' && !inSingle && !inDouble) {
+                return i;
+            } else if (ch == '<' && !inSingle && !inDouble) {
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isDisallowedMiniTag(String inner) {
+        if (inner == null || inner.isEmpty()) {
+            return false;
+        }
+        String s = inner;
+        if (s.charAt(0) == '/' || s.charAt(0) == '!') {
+            s = s.substring(1).trim();
+        }
+        int colon = s.indexOf(':');
+        String tagName = (colon >= 0 ? s.substring(0, colon) : s).trim().toLowerCase(Locale.ROOT);
+        return DISALLOWED_MINI_TAGS.contains(tagName);
     }
 
     /**

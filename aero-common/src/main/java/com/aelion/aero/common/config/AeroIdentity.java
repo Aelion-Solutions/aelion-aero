@@ -11,7 +11,11 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Cloud-owned (or manually created) identity file {@code aero.ae} — panel URL, tokens, control.
@@ -22,6 +26,9 @@ import java.util.Objects;
 public final class AeroIdentity {
 
     public static final String FILE_NAME = "aero.ae";
+    private static final long MAX_IDENTITY_FILE_BYTES = 256L * 1024L;
+    private static final Set<PosixFilePermission> OWNER_READ_WRITE =
+            PosixFilePermissions.fromString("rw-------");
 
     @JsonProperty("panelUrl")
     private String panelUrl = "";
@@ -53,8 +60,12 @@ public final class AeroIdentity {
         if (path == null || !Files.isRegularFile(path)) {
             return empty();
         }
+        long size = Files.size(path);
+        if (size > MAX_IDENTITY_FILE_BYTES) {
+            throw new IOException(FILE_NAME + " exceeds maximum allowed size (" + MAX_IDENTITY_FILE_BYTES + " bytes)");
+        }
         try (InputStream in = Files.newInputStream(path)) {
-            AeroIdentity identity = AeroJson.mapper().readValue(in, AeroIdentity.class);
+            AeroIdentity identity = AeroJson.secretMapper().readValue(in, AeroIdentity.class);
             return identity == null ? empty() : identity;
         }
     }
@@ -64,14 +75,28 @@ public final class AeroIdentity {
         if (parent != null) {
             Files.createDirectories(parent);
         }
-        byte[] bytes = AeroJson.mapper().writerWithDefaultPrettyPrinter().writeValueAsBytes(identity);
+        byte[] bytes = AeroJson.secretMapper().writerWithDefaultPrettyPrinter().writeValueAsBytes(identity);
         Path tmp = path.resolveSibling(path.getFileName().toString() + ".tmp");
         try {
-            Files.write(tmp, bytes);
+            Files.deleteIfExists(tmp);
+            boolean posix = supportsPosix(parent != null ? parent : path);
+            if (posix) {
+                Files.createFile(tmp, PosixFilePermissions.asFileAttribute(OWNER_READ_WRITE));
+                Files.write(tmp, bytes, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+            } else {
+                Files.write(tmp, bytes);
+            }
             try {
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+            if (posix) {
+                try {
+                    Files.setPosixFilePermissions(path, OWNER_READ_WRITE);
+                } catch (UnsupportedOperationException ignored) {
+                    // non-POSIX store
+                }
             }
         } catch (IOException e) {
             try {
@@ -80,6 +105,16 @@ public final class AeroIdentity {
                 // best effort cleanup
             }
             throw e;
+        }
+    }
+
+    private static boolean supportsPosix(Path path) {
+        try {
+            return path != null
+                    && path.getFileSystem() != null
+                    && path.getFileSystem().supportedFileAttributeViews().contains("posix");
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

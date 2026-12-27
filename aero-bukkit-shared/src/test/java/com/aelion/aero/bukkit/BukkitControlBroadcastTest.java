@@ -114,7 +114,21 @@ class BukkitControlBroadcastTest {
             assertEquals(3, globalJson.path("delivered").asInt());
             assertEquals(false, globalJson.path("targeted").asBoolean());
 
-            // 7. Oversized >1 MiB body -> 413 Payload Too Large
+            // 7. Browser Origin header -> 403 Forbidden (anti-CSRF / anti-DNS-rebinding)
+            HttpResult badOrigin = requestWithHeaders(
+                    "GET",
+                    base + ControlApi.PLAYERS_PATH,
+                    "secret-token",
+                    null,
+                    "https://evil.example",
+                    null);
+            assertEquals(403, badOrigin.status);
+
+            // 8. Non-exact subpath on prefix context -> 404 Not Found
+            HttpResult subpath = request("GET", base + ControlApi.HEALTH_PATH + "/extra", "secret-token", null);
+            assertEquals(404, subpath.status);
+
+            // 9. Oversized >1 MiB body -> 413 Payload Too Large
             StringBuilder huge = new StringBuilder(1024 * 1024 + 128);
             huge.append("{\"type\":\"chat\",\"message\":\"");
             for (int i = 0; i < 1024 * 1024 + 32; i++) {
@@ -143,12 +157,29 @@ class BukkitControlBroadcastTest {
     }
 
     private static HttpResult request(String method, String url, String token, String body) throws Exception {
+        return requestWithHeaders(method, url, token, body, null, null);
+    }
+
+    private static HttpResult requestWithHeaders(
+            String method,
+            String url,
+            String token,
+            String body,
+            String origin,
+            String hostOverride
+    ) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(3000);
         conn.setReadTimeout(3000);
         if (token != null) {
             conn.setRequestProperty(ControlApi.TOKEN_HEADER, token);
+        }
+        if (origin != null) {
+            conn.setRequestProperty("Origin", origin);
+        }
+        if (hostOverride != null) {
+            conn.setRequestProperty("Host", hostOverride);
         }
         if (body != null) {
             conn.setDoOutput(true);

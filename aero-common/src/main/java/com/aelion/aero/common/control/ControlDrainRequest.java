@@ -8,6 +8,9 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public final class ControlDrainRequest {
 
+    /** Maximum accepted drain countdown (24 hours). */
+    public static final int MAX_COUNTDOWN_SECONDS = 86_400;
+
     private boolean cancel;
     private Integer countdownSeconds;
     private String targetGroup;
@@ -39,10 +42,11 @@ public final class ControlDrainRequest {
     }
 
     public int countdownSecondsOrDefault(int defaultSeconds) {
-        if (countdownSeconds == null) {
-            return Math.max(0, defaultSeconds);
+        int val = countdownSeconds == null ? defaultSeconds : countdownSeconds.intValue();
+        if (val < 0) {
+            return 0;
         }
-        return Math.max(0, countdownSeconds.intValue());
+        return Math.min(val, MAX_COUNTDOWN_SECONDS);
     }
 
     public String getTargetGroup() {

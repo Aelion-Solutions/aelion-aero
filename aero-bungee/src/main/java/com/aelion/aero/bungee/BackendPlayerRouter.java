@@ -1,5 +1,6 @@
 package com.aelion.aero.bungee;
 
+import com.aelion.aero.common.Permissions;
 import com.aelion.aero.common.control.BackendKickFallbackPolicy;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
@@ -22,11 +23,14 @@ import net.md_5.bungee.event.EventPriority;
 /**
  * Routes proxy joins early using the live Aero registry (aligned with Velocity's EARLY priority
  * so downstream lobby plugins can still override when desired), blocks logins while proxy is
- * draining, and redirects non-moderation backend disconnects/crashes to a healthy Aero lobby.
+ * draining, enforces draining/maintenance gating on mid-session switches, and redirects
+ * infrastructure backend disconnects/crashes to a healthy Aero lobby.
  */
 final class BackendPlayerRouter implements Listener {
 
     private static final String DRAIN_DENY = "This proxy is restarting. Please reconnect shortly.";
+    private static final String BACKEND_MAINTENANCE_DENY =
+            "§eThat server is currently draining or in maintenance.";
     private static final String FALLBACK_NOTICE =
             "§eYour server went offline. Sent you to a fallback lobby.";
 
@@ -81,29 +85,52 @@ final class BackendPlayerRouter implements Listener {
 
     @EventHandler
     public void onServerSwitch(ServerSwitchEvent event) {
-        if (joinQueueService != null
-                && event.getPlayer() != null
-                && event.getFrom() != null) {
-            joinQueueService.removePlayer(
-                    event.getPlayer().getUniqueId(),
-                    JoinQueueService.RemovalReason.SERVER_SWITCH);
+        if (joinQueueService == null || event.getPlayer() == null) {
+            return;
+        }
+        UUID uuid = event.getPlayer().getUniqueId();
+        joinQueueService.releaseInFlightReservation(uuid);
+        if (event.getFrom() != null) {
+            joinQueueService.removePlayer(uuid, JoinQueueService.RemovalReason.SERVER_SWITCH);
         }
     }
 
     /**
-     * Runs at {@link EventPriority#LOW} (early) to mirror Velocity's {@code EARLY} routing order.
+     * Runs at {@link EventPriority#LOW} (early) to mirror Velocity's {@code EARLY} routing order
+     * and enforces draining/maintenance gating on BOTH initial and mid-session switches.
      */
     @EventHandler(priority = EventPriority.LOW)
     public void onServerConnect(ServerConnectEvent event) {
-        if (event.getReason() != ServerConnectEvent.Reason.JOIN_PROXY) {
+        if (event.isCancelled()) {
             return;
         }
-        Optional<ServerInfo> target = registryService.resolveInitialServer(null);
-        if (target.isEmpty()) {
-            logger.fine("No Aero try/lobby target for " + event.getPlayer().getName());
+        if (event.getReason() == ServerConnectEvent.Reason.JOIN_PROXY) {
+            Optional<ServerInfo> target = registryService.resolveInitialServer(null);
+            if (target.isPresent()) {
+                event.setTarget(target.get());
+            } else {
+                logger.fine("No Aero try/lobby target for " + event.getPlayer().getName());
+            }
+        }
+        ServerInfo resolvedTarget = event.getTarget();
+        if (resolvedTarget == null || !registryService.isBackendDraining(resolvedTarget.getName())) {
             return;
         }
-        event.setTarget(target.get());
+        if (event.getPlayer() != null
+                && Permissions.allowsMaintenanceBypass(event.getPlayer()::hasPermission)) {
+            return;
+        }
+        if (event.getReason() == ServerConnectEvent.Reason.JOIN_PROXY) {
+            Optional<ServerInfo> fallback = registryService.resolveInitialServer(resolvedTarget.getName());
+            if (fallback.isPresent()) {
+                event.setTarget(fallback.get());
+                return;
+            }
+        }
+        event.setCancelled(true);
+        if (event.getPlayer() != null) {
+            event.getPlayer().sendMessage(TextComponent.fromLegacy(BACKEND_MAINTENANCE_DENY));
+        }
     }
 
     @EventHandler
@@ -111,13 +138,14 @@ final class BackendPlayerRouter implements Listener {
         if (event.isCancelled() || registryService.isProxyDraining()) {
             return;
         }
-        BaseComponent[] reasonComponents = event.getKickReasonComponent();
-        String plainReason = reasonComponents == null ? "" : BaseComponent.toPlainText(reasonComponents);
-        if (!BackendKickFallbackPolicy.shouldFallback(plainReason)) {
-            return;
-        }
         ServerInfo kickedFrom = event.getKickedFrom();
         String kickedFromName = kickedFrom == null ? null : kickedFrom.getName();
+        BaseComponent[] reasonComponents = event.getKickReasonComponent();
+        String plainReason = reasonComponents == null ? "" : BaseComponent.toPlainText(reasonComponents);
+        boolean backendDraining = kickedFromName != null && registryService.isBackendDraining(kickedFromName);
+        if (!BackendKickFallbackPolicy.shouldFallback(plainReason, backendDraining)) {
+            return;
+        }
         Optional<ServerInfo> fallback = registryService.resolveInitialServer(kickedFromName);
         if (fallback.isEmpty()) {
             return;

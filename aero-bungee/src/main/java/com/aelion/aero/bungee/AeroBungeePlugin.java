@@ -143,7 +143,7 @@ public final class AeroBungeePlugin extends Plugin {
         getLogger().info(AeroConstants.NAME + " disabled");
     }
 
-    public AeroConfig aeroConfig() {
+    AeroConfig aeroConfig() {
         return aeroConfig;
     }
 
@@ -167,7 +167,7 @@ public final class AeroBungeePlugin extends Plugin {
         return controlHttpServer;
     }
 
-    public PanelClient panelClient() {
+    PanelClient panelClient() {
         AeroConfig cfg = aeroConfig;
         PanelHttp http = getOrCreatePanelHttp(cfg);
         return http == null ? null : http.panelClient(cfg);
@@ -247,6 +247,60 @@ public final class AeroBungeePlugin extends Plugin {
                     : fleet.cache().listGroups();
             return reg.joinableCandidatesForGroup(groupKey, virtualAdded, groups);
         }
+
+        @Override
+        public String resolveCanonicalGroupKey(String groupKey) {
+            if (groupKey == null || groupKey.isBlank()) {
+                return null;
+            }
+            String needle = groupKey.trim();
+            BungeeFleetService fleet = fleetService;
+            if (fleet != null) {
+                for (FleetGroupSnapshot g : fleet.cache().listGroups()) {
+                    if (g == null) {
+                        continue;
+                    }
+                    if (needle.equalsIgnoreCase(g.id()) || needle.equalsIgnoreCase(g.name())) {
+                        return (g.id() != null && !g.id().isBlank()) ? g.id().trim() : g.name().trim();
+                    }
+                }
+            }
+            BackendRegistryService reg = registryService;
+            if (reg != null) {
+                for (com.aelion.aero.common.control.BackendEntry entry : reg.snapshot().validBackends()) {
+                    if (entry != null && entry.getGroupId() != null
+                            && needle.equalsIgnoreCase(entry.getGroupId().trim())) {
+                        return entry.getGroupId().trim();
+                    }
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public String resolveDisplayGroupName(String groupKey) {
+            if (groupKey == null || groupKey.isBlank()) {
+                return "";
+            }
+            String needle = groupKey.trim();
+            BungeeFleetService fleet = fleetService;
+            if (fleet != null) {
+                for (FleetGroupSnapshot g : fleet.cache().listGroups()) {
+                    if (g == null) {
+                        continue;
+                    }
+                    if (needle.equalsIgnoreCase(g.id()) || needle.equalsIgnoreCase(g.name())) {
+                        if (g.name() != null && !g.name().isBlank()) {
+                            return g.name().trim();
+                        }
+                        if (g.id() != null && !g.id().isBlank()) {
+                            return g.id().trim();
+                        }
+                    }
+                }
+            }
+            return needle;
+        }
     }
 
     private void deliverNotify(java.util.UUID playerId, String legacyLine) {
@@ -255,7 +309,7 @@ public final class AeroBungeePlugin extends Plugin {
         }
     }
 
-    public void reloadAeroConfig() throws IOException {
+    void reloadAeroConfig() throws IOException {
         AeroConfig loaded = AeroConfigLoader.loadDataDirectory(
                 getDataFolder().toPath(),
                 getClass().getClassLoader(),

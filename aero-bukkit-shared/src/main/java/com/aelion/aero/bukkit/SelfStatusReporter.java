@@ -132,7 +132,7 @@ public final class SelfStatusReporter {
         ScheduledFuture<?> future = aeroIo.scheduleWithFixedDelay(new Runnable() {
             @Override
             public void run() {
-                schedulePush(false);
+                schedulePush(false, false);
             }
         }, PERIOD_MS, PERIOD_MS, TimeUnit.MILLISECONDS);
         taskRef.set(future);
@@ -153,6 +153,7 @@ public final class SelfStatusReporter {
 
     /**
      * Trigger an immediate asynchronous status push (e.g., when drain state changes).
+     * Drain transitions are allowed to bypass failure backoff.
      */
     void triggerNow() {
         if (aeroIo == null) {
@@ -162,7 +163,7 @@ public final class SelfStatusReporter {
             aeroIo.executor().execute(new Runnable() {
                 @Override
                 public void run() {
-                    schedulePush(true);
+                    schedulePush(true, true);
                 }
             });
         } catch (RuntimeException ignored) {
@@ -173,7 +174,8 @@ public final class SelfStatusReporter {
     /**
      * Trigger a coalesced/debounced early status push (e.g., when a plugin updates
      * {@code localState} or {@code localJoinable}). Multiple rapid calls coalesce into a single
-     * HTTP POST within {@link #debounceMs} milliseconds.
+     * HTTP POST within {@link #debounceMs} milliseconds, while still honoring exponential backoff
+     * during Panel outages so rapid state flips cannot flood {@code self/status}.
      */
     void triggerDebounced() {
         if (aeroIo == null) {
@@ -190,7 +192,7 @@ public final class SelfStatusReporter {
                 @Override
                 public void run() {
                     debouncedScheduled.set(false);
-                    schedulePush(true);
+                    schedulePush(true, false);
                 }
             }, debounceMs, TimeUnit.MILLISECONDS);
             debounceTaskRef.set(future);
@@ -199,9 +201,9 @@ public final class SelfStatusReporter {
         }
     }
 
-    private void schedulePush(boolean force) {
+    private void schedulePush(boolean force, boolean bypassBackoff) {
         long nowMs = System.currentTimeMillis();
-        if (!force && nowMs < nextAllowedAttemptAtMs) {
+        if (!bypassBackoff && nowMs < nextAllowedAttemptAtMs) {
             return;
         }
         AeroConfig config = configRef.get();
@@ -215,7 +217,7 @@ public final class SelfStatusReporter {
             return;
         }
         try {
-            final String motd = motdSupplier == null ? "" : nonNull(motdSupplier.get());
+            final String motd = motdSupplier == null ? "" : MotdTracker.sanitizeMotd(nonNull(motdSupplier.get()));
             final int players = onlinePlayersSupplier == null ? 0 : onlinePlayersSupplier.getAsInt();
             final int max = maxPlayersSupplier == null ? 0 : maxPlayersSupplier.getAsInt();
             final boolean draining = drainingSupplier != null && drainingSupplier.getAsBoolean();

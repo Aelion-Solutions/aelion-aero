@@ -18,6 +18,10 @@ import java.util.function.Supplier;
  */
 public final class FleetNotifyService {
 
+    /** Maximum events accepted per push to prevent staff chat flood amplification. */
+    public static final int MAX_EVENTS_PER_PUSH = 256;
+    private static final int MAX_LABEL_LENGTH = 64;
+
     private final Supplier<AeroConfig> configSupplier;
     private final Delivery delivery;
     private final Set<UUID> subscribers = ConcurrentHashMap.newKeySet();
@@ -83,10 +87,15 @@ public final class FleetNotifyService {
 
         Set<UUID> targets = new LinkedHashSet<>(subscribers);
         int delivered = 0;
+        int processed = 0;
         for (ControlFleetNotifyRequest.ControlFleetNotifyEvent event : events) {
+            if (processed >= MAX_EVENTS_PER_PUSH) {
+                break;
+            }
             if (event == null) {
                 continue;
             }
+            processed++;
             String id = event.getId() == null ? "" : event.getId().trim();
             if (!skip.isEmpty() && skip.equals(id)) {
                 continue;
@@ -115,13 +124,18 @@ public final class FleetNotifyService {
         if (verb == null) {
             return null;
         }
-        String name = Strings.isNotBlank(event.getName())
+        String rawName = Strings.isNotBlank(event.getName())
                 ? event.getName().trim()
                 : (Strings.isBlank(event.getId()) ? "-" : event.getId().trim());
+        String name = Strings.sanitizePlainChat(rawName, MAX_LABEL_LENGTH);
+        if (name.isEmpty()) {
+            name = "-";
+        }
         boolean scaled = Strings.isNotBlank(event.getGroupId()) || Strings.isNotBlank(event.getGroupName());
-        String groupName = Strings.isNotBlank(event.getGroupName())
+        String rawGroup = Strings.isNotBlank(event.getGroupName())
                 ? event.getGroupName().trim()
                 : (Strings.isBlank(event.getGroupId()) ? "" : event.getGroupId().trim());
+        String groupName = Strings.sanitizePlainChat(rawGroup, MAX_LABEL_LENGTH);
         return FleetNotifyDiff.formatLine(name, verb, scaled, groupName);
     }
 }
