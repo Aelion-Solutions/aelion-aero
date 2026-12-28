@@ -24,6 +24,7 @@ import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.module.ModuleReport;
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -248,6 +249,16 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
                 throw new UnsupportedOperationException("notify");
             }
             return notify.setEnabled(id, enabled);
+        }
+
+        @Override
+        public ModuleReport modules() {
+            return plugin.moduleReport();
+        }
+
+        @Override
+        public AeroCommandService.ActionResult reloadModule(String id) {
+            return plugin.reloadModule(id);
         }
 
         @Override

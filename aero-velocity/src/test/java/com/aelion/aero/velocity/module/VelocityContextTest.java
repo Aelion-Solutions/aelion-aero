@@ -17,6 +17,7 @@ import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.plugin.PluginManager;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.ServerConnection;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
 import java.io.InputStream;
@@ -30,8 +31,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
@@ -50,9 +53,10 @@ class VelocityContextTest {
     private final Map<Class<?>, EventHandler<Object>> handlers = new HashMap<>();
     private final Map<String, SimpleCommand> commands = new HashMap<>();
     private final List<Component> received = new ArrayList<>();
-    private final Set<String> permissions = new java.util.HashSet<>();
+    private final Set<String> permissions = new HashSet<>();
     private final Player player = stubPlayer();
     private ModuleManager modules;
+    private boolean serverIsGone;
 
     @TempDir
     Path folder;
@@ -84,6 +88,12 @@ class VelocityContextTest {
         assertTrue(switchTo("open").getResult().isAllowed());
 
         reservations.reserve(player.getUniqueId(), "locked");
+        assertTrue(switchTo("locked").getResult().isAllowed());
+    }
+
+    @Test
+    void aModuleCannotStopTheRescueFromAServerThatIsGone() throws Exception {
+        serverIsGone = true;
         assertTrue(switchTo("locked").getResult().isAllowed());
     }
 
@@ -200,6 +210,9 @@ class VelocityContextTest {
         return stub(Player.class, (p, method, args) -> switch (method.getName()) {
             case "getUniqueId" -> id;
             case "getUsername" -> "Anna";
+            case "getCurrentServer" -> serverIsGone
+                    ? Optional.empty()
+                    : Optional.of(stub(ServerConnection.class, (c, m, a) -> null));
             case "hasPermission" -> permissions.contains(args[0]);
             case "sendMessage" -> {
                 received.add((Component) args[0]);

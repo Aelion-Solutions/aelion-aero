@@ -14,7 +14,7 @@ java {
 
 dependencies {
     api(project(":aero-module-api"))
-    compileOnlyApi("com.velocitypowered:velocity-api:4.4.1")
+    compileOnly("com.velocitypowered:velocity-api:4.4.1")
 }
 
 tasks.withType<JavaCompile>().configureEach {

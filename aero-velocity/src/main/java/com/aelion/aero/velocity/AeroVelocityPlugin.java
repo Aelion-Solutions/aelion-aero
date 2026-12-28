@@ -251,11 +251,7 @@ public final class AeroVelocityPlugin {
     }
 
     AeroCommandService.ActionResult reloadModule(String id) {
-        ModuleManager manager = modules;
-        String problem = manager == null ? "Modules are not running." : manager.reload(id);
-        return problem == null
-                ? AeroCommandService.ActionResult.ok("Module " + id + " reloaded.")
-                : AeroCommandService.ActionResult.error(problem);
+        return AeroCommandService.reloadModule(modules, id);
     }
 
     PanelClient panelClient() {

@@ -12,6 +12,7 @@ import com.aelion.aero.common.api.ServerInfoResponse;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.module.ModuleManager;
 import com.aelion.aero.common.module.ModuleReport;
 import com.aelion.aero.common.module.ModuleStatus;
 import com.aelion.aero.common.util.Strings;
@@ -365,6 +366,18 @@ public final class AeroCommandService {
                 platform.send(AeroCommandMessages.unknownSubcommand(sub, platform.isProxy()));
                 break;
         }
+    }
+
+    /**
+     * Read a module's settings again.
+     *
+     * @param modules modules of this server, or {@code null} while Aero is not running
+     */
+    public static ActionResult reloadModule(ModuleManager modules, String id) {
+        String problem = modules == null ? "Modules are not running." : modules.reload(id);
+        return problem == null
+                ? ActionResult.ok("Module " + id + " reloaded.")
+                : ActionResult.error(problem);
     }
 
     private static void modules(final Platform platform, String[] args) {

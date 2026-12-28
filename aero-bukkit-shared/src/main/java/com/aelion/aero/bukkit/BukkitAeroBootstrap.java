@@ -164,11 +164,7 @@ public final class BukkitAeroBootstrap {
 
     public AeroCommandService.ActionResult reloadModule(String id) {
         ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.reloadModule");
-        ModuleManager manager = modules;
-        String problem = manager == null ? "Modules are not running." : manager.reload(id);
-        return problem == null
-                ? AeroCommandService.ActionResult.ok("Module " + id + " reloaded.")
-                : AeroCommandService.ActionResult.error(problem);
+        return AeroCommandService.reloadModule(modules, id);
     }
 
     private void startFleet() {

@@ -14,8 +14,9 @@ public interface ProxyModuleContext extends ModuleContext {
     Optional<String> serverOf(UUID player);
 
     /**
-     * Called before a player moves from one server to another, not for the first server after login.
-     * The switch waits for the handler, so it must not block.
+     * Called before a player moves from one server to another. Not called for the first server after
+     * login, or when the player's server is gone and the player cannot stay there. The switch waits
+     * for the handler, so it must not block.
      *
      * @param handler handler that may cancel the switch
      */

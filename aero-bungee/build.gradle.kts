@@ -1,6 +1,7 @@
 dependencies {
     compileOnly("io.github.waterfallmc:waterfall-api:1.21-R0.3-SNAPSHOT")
     implementation(project(":aero-common"))
+    implementation(project(":aero-module-api-bungee"))
 
     testImplementation("io.github.waterfallmc:waterfall-api:1.21-R0.3-SNAPSHOT")
     testImplementation(platform("org.junit:junit-bom:5.14.5"))

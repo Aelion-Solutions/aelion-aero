@@ -3,6 +3,7 @@ package com.aelion.aero.velocity.module;
 import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.module.ModuleContextBase;
 import com.aelion.aero.common.module.ModuleScope;
+import com.aelion.aero.common.module.SwitchAttempt;
 import com.aelion.aero.module.ModuleCommand;
 import com.aelion.aero.module.ModulePlayer;
 import com.aelion.aero.module.ModuleScheduler;
@@ -70,60 +71,19 @@ final class VelocityContext extends ModuleContextBase implements VelocityModuleC
             if (from == null || to.isEmpty() || from.equals(to.get())) {
                 return;
             }
+            // Empty after the current server went down. Cancelling would disconnect the player then.
+            if (event.getPlayer().getCurrentServer().isEmpty()) {
+                return;
+            }
             UUID player = event.getPlayer().getUniqueId();
             String target = to.get().getServerInfo().getName();
-            Switch attempt = new Switch(
+            SwitchAttempt attempt = new SwitchAttempt(
                     player, from.getServerInfo().getName(), target, reservations.holds(player, target));
             handler.accept(attempt);
             if (attempt.cancelled()) {
                 event.setResult(ServerPreConnectEvent.ServerResult.denied());
             }
         });
-    }
-
-    private static final class Switch implements ServerSwitch {
-        private final UUID player;
-        private final String from;
-        private final String to;
-        private final boolean startedByAero;
-        private boolean cancelled;
-
-        Switch(UUID player, String from, String to, boolean startedByAero) {
-            this.player = player;
-            this.from = from;
-            this.to = to;
-            this.startedByAero = startedByAero;
-        }
-
-        @Override
-        public UUID player() {
-            return player;
-        }
-
-        @Override
-        public String from() {
-            return from;
-        }
-
-        @Override
-        public String to() {
-            return to;
-        }
-
-        @Override
-        public boolean startedByAero() {
-            return startedByAero;
-        }
-
-        @Override
-        public void cancel() {
-            cancelled = true;
-        }
-
-        @Override
-        public boolean cancelled() {
-            return cancelled;
-        }
     }
 
     @Override
