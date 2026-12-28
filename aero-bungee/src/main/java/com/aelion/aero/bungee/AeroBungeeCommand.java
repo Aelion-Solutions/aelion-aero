@@ -280,7 +280,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
             }
 
             BackendRegistryService registry = plugin.registryService();
-            int backendCount = plugin.getProxy().getServersCopy().size();
+            int backendCount = BackendRegistryService.copyServers(plugin.getProxy()).size();
             int groupCount = liveGroupNames().size();
 
             Runtime rt = Runtime.getRuntime();
@@ -308,7 +308,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
         @Override
         public List<String> liveServerNames() {
             Set<String> names = new LinkedHashSet<>();
-            for (ServerInfo info : plugin.getProxy().getServersCopy().values()) {
+            for (ServerInfo info : BackendRegistryService.copyServers(plugin.getProxy()).values()) {
                 if (info != null && Strings.isNotBlank(info.getName())) {
                     names.add(info.getName().trim());
                 }
