@@ -90,6 +90,24 @@ class GroupTransfersTest {
     }
 
     @Test
+    void moveToAnotherServerDoesNotGetTheResultOfTheRunningOne() {
+        servers.put("sky-1", new int[] {0, 8});
+        servers.put("bed-1", new int[] {0, 8});
+        CompletableFuture<GroupTransferResult> first = transfers.connectTogether(party, "sky-1");
+        connecting.get(leader).complete(true);
+        location.put(leader, "sky-1");
+
+        CompletableFuture<GroupTransferResult> second =
+                transfers.connectTogether(Arrays.asList(leader, ben), "bed-1");
+        connecting.get(leader).complete(true);
+        connecting.get(ben).complete(true);
+
+        assertFalse(first.isDone());
+        assertEquals("bed-1", second.join().server());
+        assertEquals(2, second.join().players().size());
+    }
+
+    @Test
     void queuesTogetherWhenNoServerFitsEveryone() {
         servers.put("sky-1", new int[] {6, 8});
 
