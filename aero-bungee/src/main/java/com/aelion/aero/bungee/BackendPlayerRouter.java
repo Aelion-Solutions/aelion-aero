@@ -30,7 +30,7 @@ import net.md_5.bungee.event.EventPriority;
  * draining, enforces draining/maintenance gating on mid-session switches, and redirects
  * infrastructure backend disconnects/crashes to a healthy Aero lobby.
  */
-final class BackendPlayerRouter implements Listener {
+public final class BackendPlayerRouter implements Listener {
 
     private static final String DRAIN_DENY = "This proxy is restarting. Please reconnect shortly.";
     private static final String BACKEND_MAINTENANCE_DENY =
