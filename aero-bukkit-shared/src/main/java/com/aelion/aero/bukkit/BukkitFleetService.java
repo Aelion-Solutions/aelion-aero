@@ -170,6 +170,7 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
         ApiWhitelistGuard.requireInternalAeroCaller("BukkitFleetService.stop");
         cache.removeListener(bukkitEventBridge);
         cache.stop();
+        proxyTransfers.close();
         plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
         plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, BUNGEE_CHANNEL, this);
         plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, BackendTransferMessage.CHANNEL, this);

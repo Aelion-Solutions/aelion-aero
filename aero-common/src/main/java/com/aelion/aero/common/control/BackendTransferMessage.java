@@ -24,7 +24,7 @@ public final class BackendTransferMessage {
     public static final String CHANNEL = "aelion:aero";
     public static final int MAX_PLAYERS = 100;
     private static final int VERSION = 1;
-    private static final int MAX_TARGET_LENGTH = 128;
+    static final int MAX_TARGET_LENGTH = 128;
 
     /** Which call the backend wants the proxy to run. */
     public enum Kind {

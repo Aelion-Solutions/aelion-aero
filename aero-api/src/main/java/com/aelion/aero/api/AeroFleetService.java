@@ -130,8 +130,9 @@ public interface AeroFleetService {
      *
      * <p>On a backend, Aero asks the proxy to do this and only players on this backend are moved. If
      * the proxy cannot answer because nobody is left here, players who are gone count as connected
-     * and {@link GroupTransferResult#server()} is {@code null}. Without a proxy that runs a matching
-     * Aero version the status is {@code UNSUPPORTED}.
+     * and {@link GroupTransferResult#server()} is {@code null}. If it takes too long, the status is
+     * {@code UNCONFIRMED}. Without a proxy that runs a matching Aero version it is
+     * {@code UNSUPPORTED}.
      *
      * @param players       players to move, leader first
      * @param groupIdOrName panel group id or display name
@@ -152,8 +153,9 @@ public interface AeroFleetService {
      *
      * <p>On a backend, Aero asks the proxy to do this and only players on this backend are moved. If
      * the proxy cannot answer because nobody is left here, players who are gone count as connected
-     * and {@link GroupTransferResult#server()} is {@code null}. Without a proxy that runs a matching
-     * Aero version the status is {@code UNSUPPORTED}.
+     * and {@link GroupTransferResult#server()} is {@code null}. If it takes too long, the status is
+     * {@code UNCONFIRMED}. Without a proxy that runs a matching Aero version it is
+     * {@code UNSUPPORTED}.
      *
      * @param players         players to move
      * @param proxyServerName server name as known to the proxy
@@ -168,6 +170,7 @@ public interface AeroFleetService {
 
     /**
      * What the panel uses a server for. Only proxies know this; backends return {@code UNKNOWN}.
+     * A server that is not running is reported as {@code BACKEND}, whatever it is used for.
      *
      * @param proxyServerName server name as known to the proxy
      * @return role, never {@code null}

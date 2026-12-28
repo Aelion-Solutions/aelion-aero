@@ -36,8 +36,16 @@ public final class BackendTransferClient {
     }
 
     private final Bridge bridge;
-    private final Map<UUID, CompletableFuture<GroupTransferResult>> pending =
-            new ConcurrentHashMap<UUID, CompletableFuture<GroupTransferResult>>();
+    private final Map<UUID, Pending> pending = new ConcurrentHashMap<UUID, Pending>();
+
+    private static final class Pending {
+        final Set<UUID> players;
+        final CompletableFuture<GroupTransferResult> result = new CompletableFuture<GroupTransferResult>();
+
+        Pending(Set<UUID> players) {
+            this.players = players;
+        }
+    }
 
     public BackendTransferClient(Bridge bridge) {
         this.bridge = bridge;
@@ -59,34 +67,45 @@ public final class BackendTransferClient {
                 carrier = player;
             }
         }
-        if (carrier == null || target == null || target.trim().isEmpty()) {
+        String wanted = target == null ? "" : target.trim();
+        if (carrier == null || wanted.isEmpty() || wanted.length() > BackendTransferMessage.MAX_TARGET_LENGTH) {
             return done(Status.NO_CAPACITY, requested);
         }
         if (requested.size() > BackendTransferMessage.MAX_PLAYERS) {
             return done(Status.TOO_LARGE, requested);
         }
         UUID id = UUID.randomUUID();
-        CompletableFuture<GroupTransferResult> result = new CompletableFuture<GroupTransferResult>();
-        pending.put(id, result);
+        Pending request = new Pending(requested);
+        pending.put(id, request);
         byte[] message = BackendTransferMessage.encode(
-                new BackendTransferMessage.Request(id, kind, target.trim(), requested));
+                new BackendTransferMessage.Request(id, kind, wanted, requested));
         if (!bridge.send(carrier, message)) {
             pending.remove(id);
             return done(Status.UNSUPPORTED, requested);
         }
-        bridge.runLater(REPLY_TIMEOUT_SECONDS, () -> {
-            if (pending.remove(id) != null) {
-                result.complete(withoutReply(requested));
-            }
-        });
-        return result;
+        bridge.runLater(REPLY_TIMEOUT_SECONDS, () -> giveUp(id));
+        return request.result;
     }
 
     public void onMessage(byte[] message) {
         BackendTransferMessage.Response response = BackendTransferMessage.decodeResponse(message);
-        CompletableFuture<GroupTransferResult> result = response == null ? null : pending.remove(response.id);
-        if (result != null) {
-            result.complete(response.result);
+        Pending request = response == null ? null : pending.remove(response.id);
+        if (request != null) {
+            request.result.complete(response.result);
+        }
+    }
+
+    /** Stop waiting for all answers. */
+    public void close() {
+        for (UUID id : pending.keySet()) {
+            giveUp(id);
+        }
+    }
+
+    private void giveUp(UUID id) {
+        Pending request = pending.remove(id);
+        if (request != null) {
+            request.result.complete(withoutReply(request.players));
         }
     }
 
@@ -96,16 +115,13 @@ public final class BackendTransferClient {
      */
     private GroupTransferResult withoutReply(Set<UUID> requested) {
         Map<UUID, PlayerOutcome> outcomes = new LinkedHashMap<UUID, PlayerOutcome>();
-        int gone = 0;
+        boolean allGone = true;
         for (UUID player : requested) {
             boolean here = bridge.isPlayerHere(player);
-            gone += here ? 0 : 1;
+            allGone &= !here;
             outcomes.put(player, here ? PlayerOutcome.NOT_MOVED : PlayerOutcome.CONNECTED);
         }
-        Status status = gone == 0
-                ? Status.UNSUPPORTED
-                : gone == requested.size() ? Status.CONNECTED : Status.PARTIAL;
-        return new GroupTransferResult(status, null, outcomes);
+        return new GroupTransferResult(allGone ? Status.CONNECTED : Status.UNCONFIRMED, null, outcomes);
     }
 
     private static CompletableFuture<GroupTransferResult> done(Status status, Collection<UUID> players) {

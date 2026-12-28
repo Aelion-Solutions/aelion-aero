@@ -203,6 +203,27 @@ class GroupTransfersTest {
     }
 
     @Test
+    void slowMoveIsUnconfirmedInsteadOfUnsupported() {
+        servers.put("sky-1", new int[] {0, 8});
+        BackendFixture backend = new BackendFixture("lobby-1");
+        CompletableFuture<GroupTransferResult> result =
+                backend.client.request(BackendTransferMessage.Kind.SERVER, party, "sky-1");
+
+        backend.client.close();
+
+        assertEquals(Status.UNCONFIRMED, result.join().status());
+    }
+
+    @Test
+    void backendRejectsTargetsTheProxyWouldIgnore() {
+        BackendFixture backend = new BackendFixture("lobby-1");
+        String tooLong = new String(new char[70_000]).replace('\0', 'a');
+
+        assertEquals(Status.NO_CAPACITY, backend.client
+                .request(BackendTransferMessage.Kind.GROUP, party, tooLong).join().status());
+    }
+
+    @Test
     void backendBehindAnOldProxyGetsUnsupported() {
         BackendFixture backend = new BackendFixture("lobby-1");
         backend.proxyListens = false;
