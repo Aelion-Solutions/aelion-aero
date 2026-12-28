@@ -3,6 +3,7 @@ package com.aelion.aero.common.config;
 import com.aelion.aero.common.control.BroadcastText;
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -69,8 +70,31 @@ public final class ReadinessGateConfig {
             String unreadyKickMessage,
             String failedKickMessage
     ) {
+        this(
+                enabled,
+                requiredPlugins,
+                MAX_REQUIRED_PLUGINS,
+                requireSignals,
+                timeoutSeconds,
+                actionOnFailure,
+                blockLoginsUntilReady,
+                unreadyKickMessage,
+                failedKickMessage);
+    }
+
+    private ReadinessGateConfig(
+            boolean enabled,
+            List<String> requiredPlugins,
+            int maxRequiredPlugins,
+            List<String> requireSignals,
+            int timeoutSeconds,
+            ActionOnFailure actionOnFailure,
+            boolean blockLoginsUntilReady,
+            String unreadyKickMessage,
+            String failedKickMessage
+    ) {
         this.enabled = enabled;
-        this.requiredPlugins = sanitizeNames(requiredPlugins, MAX_REQUIRED_PLUGINS);
+        this.requiredPlugins = sanitizeNames(requiredPlugins, maxRequiredPlugins);
         this.requireSignals = sanitizeNames(requireSignals, MAX_REQUIRED_SIGNALS);
         this.timeoutSeconds = clampTimeout(timeoutSeconds);
         this.actionOnFailure = actionOnFailure == null ? DEFAULT_ACTION_ON_FAILURE : actionOnFailure;
@@ -93,6 +117,31 @@ public final class ReadinessGateConfig {
 
     public static ReadinessGateConfig disabled() {
         return defaults();
+    }
+
+    /**
+     * This gate, waiting for required modules too. If it was off, it now waits for the modules only.
+     *
+     * @param modules names from {@code ModuleManager.required()}
+     */
+    public ReadinessGateConfig withRequiredModules(Collection<String> modules) {
+        if (modules.isEmpty()) {
+            return this;
+        }
+        List<String> required = new ArrayList<String>(modules);
+        if (enabled) {
+            required.addAll(requiredPlugins);
+        }
+        return new ReadinessGateConfig(
+                true,
+                required,
+                required.size(),
+                enabled ? requireSignals : Collections.<String>emptyList(),
+                timeoutSeconds,
+                actionOnFailure,
+                blockLoginsUntilReady,
+                unreadyKickMessage,
+                failedKickMessage);
     }
 
     public boolean enabled() {

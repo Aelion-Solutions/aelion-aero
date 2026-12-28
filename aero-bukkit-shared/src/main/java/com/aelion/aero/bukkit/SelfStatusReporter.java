@@ -8,6 +8,7 @@ import com.aelion.aero.common.api.PanelNotConfiguredException;
 import com.aelion.aero.common.api.SelfStatusRequest;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.module.ModuleReport;
 import com.aelion.aero.common.readiness.ReadinessSnapshot;
 import com.aelion.aero.common.util.Strings;
 import java.util.Objects;
@@ -65,6 +66,8 @@ public final class SelfStatusReporter {
     private final AtomicBoolean dirtyDuringPush = new AtomicBoolean(false);
     private final AtomicReference<ScheduledFuture<?>> taskRef = new AtomicReference<ScheduledFuture<?>>();
     private final AtomicReference<ScheduledFuture<?>> debounceTaskRef = new AtomicReference<ScheduledFuture<?>>();
+
+    private volatile Supplier<ModuleReport> moduleReport = ModuleReport::off;
 
     private volatile String lastMotdSent;
     private volatile int lastPlayersSent = Integer.MIN_VALUE;
@@ -190,6 +193,11 @@ public final class SelfStatusReporter {
         this.aeroIo = aeroIo;
         this.logger = logger == null ? Logger.getLogger(SelfStatusReporter.class.getName()) : logger;
         this.debounceMs = Math.max(1L, debounceMs);
+    }
+
+    /** Where to get the state of the modules. It is part of every push while modules are in use. */
+    void setModuleReport(Supplier<ModuleReport> moduleReport) {
+        this.moduleReport = moduleReport;
     }
 
     public synchronized void start() {
@@ -420,6 +428,10 @@ public final class SelfStatusReporter {
             if (client == null) {
                 return;
             }
+            ModuleReport modules = moduleReport.get();
+            if (modules.isStarting()) {
+                return; // Aero asks for the next push as soon as the modules are up.
+            }
             SelfStatusRequest req = new SelfStatusRequest(motd, players, max);
             req.setDraining(Boolean.valueOf(draining));
             req.setJoinable(Boolean.valueOf(effectiveJoinable));
@@ -429,6 +441,7 @@ public final class SelfStatusReporter {
             req.setMapName(mapName);
             req.setReadinessState(readinessState);
             req.setReadinessReason(readinessReason);
+            req.setModuleReport(modules);
             if (telemetry != null) {
                 req.setTps(telemetry.tpsArray());
                 req.setMspt(telemetry.mspt);

@@ -9,6 +9,7 @@ import com.aelion.aero.common.command.AeroStatusSnapshot;
 import com.aelion.aero.common.command.DrainCommandArgs;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.module.ModuleReport;
 import com.aelion.aero.common.util.Strings;
 import java.util.Collections;
 import java.util.List;
@@ -220,6 +221,18 @@ public final class BukkitAeroCommandExecutor implements CommandExecutor, TabComp
         @Override
         public List<String> onlinePlayerNames() {
             return onlineNames();
+        }
+
+        @Override
+        public ModuleReport modules() {
+            return bootstrap == null ? ModuleReport.off() : bootstrap.moduleReport();
+        }
+
+        @Override
+        public AeroCommandService.ActionResult reloadModule(String id) {
+            return bootstrap == null
+                    ? AeroCommandService.Platform.super.reloadModule(id)
+                    : bootstrap.reloadModule(id);
         }
 
         @Override

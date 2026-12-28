@@ -10,6 +10,7 @@ import com.aelion.aero.common.command.AeroStatusSnapshot;
 import com.aelion.aero.common.command.DrainCommandArgs;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.module.ModuleReport;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -115,6 +116,18 @@ public final class AeroPaperPlugin extends JavaPlugin {
                                     }))
                             .executes(ctx -> {
                                 dispatch(ctx.getSource().getSender(), new String[] {"servers"});
+                                return Command.SINGLE_SUCCESS;
+                            }))
+                    .then(Commands.literal("modules")
+                            .requires(stack -> Permissions.allowsInfo(stack.getSender()::hasPermission))
+                            .then(Commands.argument("args", StringArgumentType.greedyString())
+                                    .suggests((ctx, builder) -> suggestVerb("modules", ctx, builder))
+                                    .executes(ctx -> dispatchVerb(
+                                            ctx.getSource().getSender(),
+                                            "modules",
+                                            StringArgumentType.getString(ctx, "args"))))
+                            .executes(ctx -> {
+                                dispatch(ctx.getSource().getSender(), new String[] {"modules"});
                                 return Command.SINGLE_SUCCESS;
                             }))
                     .then(Commands.literal("kick")
@@ -367,6 +380,16 @@ public final class AeroPaperPlugin extends JavaPlugin {
             return getServer().getOnlinePlayers().stream()
                     .map(org.bukkit.entity.Player::getName)
                     .toList();
+        }
+
+        @Override
+        public ModuleReport modules() {
+            return bootstrap.moduleReport();
+        }
+
+        @Override
+        public AeroCommandService.ActionResult reloadModule(String id) {
+            return bootstrap.reloadModule(id);
         }
 
         @Override

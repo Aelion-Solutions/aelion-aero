@@ -4,6 +4,8 @@ import com.aelion.aero.common.AeroConstants;
 import com.aelion.aero.common.AeroVersion;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
+import com.aelion.aero.common.module.ModuleReport;
+import com.aelion.aero.common.module.ModuleStatus;
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
 import java.util.List;
@@ -79,8 +81,11 @@ public final class AeroCommandMessages {
         if (canInfo) {
             lines.add(AeroCommandStyle.info("/" + cmd + " ping §8— §7ping the Aelion Cloud panel"));
             lines.add(AeroCommandStyle.info("/" + cmd + " servers list [--names] §8— §7list panel servers"));
+            lines.add(AeroCommandStyle.info("/" + cmd + " modules §8— §7list modules and their state"));
         }
         if (canAdmin) {
+            lines.add(AeroCommandStyle.info(
+                    "/" + cmd + " modules reload <module> §8— §7read a module's settings again"));
             lines.add(AeroCommandStyle.info("/" + cmd + " kick <player> [message…] §8— §7kick a player"));
             lines.add(AeroCommandStyle.info(
                     "/" + cmd + " transfer <player> server=<id|name>|group=<id|name> §8— §7move a player"));
@@ -212,6 +217,39 @@ public final class AeroCommandMessages {
         }
         lines.add(AeroCommandStyle.label("state", state.toString()));
         return lines;
+    }
+
+    public static List<String> formatModules(ModuleReport report) {
+        List<String> lines = new ArrayList<>();
+        if (!report.active()) {
+            lines.add(AeroCommandStyle.info("This server has no modules."));
+            return lines;
+        }
+        if (report.isStarting()) {
+            lines.add(AeroCommandStyle.info("The modules are still starting."));
+            return lines;
+        }
+        if (report.error() != null) {
+            lines.add(AeroCommandStyle.error("No modules loaded: " + Strings.sanitizePlainChat(report.error(), 256)));
+        } else if (report.modules().isEmpty()) {
+            lines.add(AeroCommandStyle.info("The module list is empty."));
+        }
+        for (ModuleStatus module : report.modules()) {
+            String line = module.getState().replace('_', ' ');
+            if (module.getReason() == null) {
+                line = "§a" + line;
+            } else {
+                line = "§c" + line + " §7(" + Strings.sanitizePlainChat(module.getReason(), 256) + "§7)";
+            }
+            String version = module.getVersion() == null ? "" : " " + module.getVersion();
+            lines.add(AeroCommandStyle.label(module.getId() + version, line));
+        }
+        return lines;
+    }
+
+    public static String modulesUsage(boolean proxy) {
+        return AeroCommandStyle.warn(
+                "Usage: /" + AeroConstants.commandRoot(proxy) + " modules [reload <module>]");
     }
 
     public static String sendUsage(boolean proxy) {

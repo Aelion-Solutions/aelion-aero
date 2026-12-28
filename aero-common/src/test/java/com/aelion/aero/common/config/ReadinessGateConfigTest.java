@@ -3,6 +3,7 @@ package com.aelion.aero.common.config;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aelion.aero.common.api.SelfStatusRequest;
@@ -39,6 +40,52 @@ class ReadinessGateConfigTest {
         assertEquals(
                 "<red>This server failed startup checks and is unavailable.",
                 cfg.failedKickMessage());
+    }
+
+    @Test
+    void requiredModulesTurnTheGateOn() {
+        ReadinessGateConfig off = new ReadinessGateConfig(
+                false,
+                Arrays.asList("Vault"),
+                Arrays.asList("arena"),
+                45,
+                ReadinessGateConfig.ActionOnFailure.BLOCK,
+                true,
+                "wait",
+                "failed");
+        assertSame(off, off.withRequiredModules(new ArrayList<>()));
+
+        ReadinessGateConfig gate = off.withRequiredModules(Arrays.asList("module:party"));
+        assertTrue(gate.enabled());
+        assertEquals(Arrays.asList("module:party"), gate.requiredPlugins());
+        assertTrue(gate.requireSignals().isEmpty());
+        assertEquals(45, gate.timeoutSeconds());
+        assertEquals(ReadinessGateConfig.ActionOnFailure.BLOCK, gate.actionOnFailure());
+    }
+
+    @Test
+    void requiredModulesJoinAGateThatIsOn() {
+        List<String> plugins = new ArrayList<>();
+        for (int i = 0; i < 200; i++) {
+            plugins.add("plugin" + i);
+        }
+        ReadinessGateConfig on = new ReadinessGateConfig(
+                true,
+                plugins,
+                Arrays.asList("arena"),
+                45,
+                ReadinessGateConfig.ActionOnFailure.BLOCK,
+                true,
+                "wait",
+                "failed");
+
+        ReadinessGateConfig gate = on.withRequiredModules(Arrays.asList("module:party"));
+
+        // Neither the module nor a plugin that was required before may fall off the end of the list.
+        assertEquals(on.requiredPlugins().size() + 1, gate.requiredPlugins().size());
+        assertTrue(gate.requiredPlugins().contains("module:party"));
+        assertTrue(gate.requiredPlugins().containsAll(on.requiredPlugins()));
+        assertEquals(Arrays.asList("arena"), gate.requireSignals());
     }
 
     @Test

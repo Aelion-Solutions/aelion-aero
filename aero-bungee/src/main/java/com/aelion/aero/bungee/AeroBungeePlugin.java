@@ -2,11 +2,13 @@ package com.aelion.aero.bungee;
 
 import com.aelion.aero.api.AeroFleetService;
 import com.aelion.aero.api.FleetGroupSnapshot;
+import com.aelion.aero.bungee.module.BungeeModulePlatform;
 import com.aelion.aero.common.AeroConstants;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.AeroVersion;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
+import com.aelion.aero.common.command.AeroCommandService;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.AeroConfigLoader;
 import com.aelion.aero.common.control.BackendTransferHandler;
@@ -18,6 +20,9 @@ import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.module.ModuleManager;
+import com.aelion.aero.common.module.ModuleReport;
+import com.aelion.aero.common.module.ProxyModuleReporter;
 import com.aelion.aero.common.util.Strings;
 import java.io.IOException;
 import java.util.Collections;
@@ -52,6 +57,8 @@ public final class AeroBungeePlugin extends Plugin {
     private volatile JoinQueueService joinQueueService;
     private volatile PlayerTransfers transfers;
     private volatile GroupTransfers groupTransfers;
+    private volatile ModuleManager modules;
+    private ProxyModuleReporter moduleReporter;
     private ScheduledTask joinQueueTickTask;
     private BackendRegistryService registryService;
     private ControlHttpServer controlHttpServer;
@@ -120,6 +127,12 @@ public final class AeroBungeePlugin extends Plugin {
                 new BackendPlayerRouter(
                         registryService, sessionTracker, joinQueueService, transfers, this::aeroConfig, getLogger()));
         getProxy().getPluginManager().registerCommand(this, new AeroBungeeCommand(this));
+        modules = new ModuleManager(
+                getDataFolder().toPath(), aeroConfig.localModules(), new BungeeModulePlatform(this, reservations));
+        fleetService.trustModules(modules);
+        modules.start(fleetService);
+        moduleReporter = new ProxyModuleReporter(this::moduleReport, this::panelClient);
+        moduleReporter.start(aeroIo);
         getLogger().info(AeroConstants.NAME + " " + AeroVersion.VERSION + " enabled on BungeeCord/Waterfall");
     }
 
@@ -127,6 +140,13 @@ public final class AeroBungeePlugin extends Plugin {
     public void onDisable() {
         closed = true;
         BungeeShutdownMessages.disconnectAllForShutdown(getProxy(), aeroConfig);
+        if (moduleReporter != null) {
+            moduleReporter.stop();
+            moduleReporter = null;
+        }
+        if (modules != null) {
+            modules.stop();
+        }
         if (joinQueueTickTask != null) {
             joinQueueTickTask.cancel();
             joinQueueTickTask = null;
@@ -187,6 +207,15 @@ public final class AeroBungeePlugin extends Plugin {
 
     ControlHttpServer controlHttpServer() {
         return controlHttpServer;
+    }
+
+    ModuleReport moduleReport() {
+        ModuleManager manager = modules;
+        return manager == null ? ModuleReport.off() : manager.report();
+    }
+
+    AeroCommandService.ActionResult reloadModule(String id) {
+        return AeroCommandService.reloadModule(modules, id);
     }
 
     PanelClient panelClient() {

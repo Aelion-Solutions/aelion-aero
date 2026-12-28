@@ -4,6 +4,7 @@ dependencies {
         exclude(group = "com.mojang")
     }
     implementation(project(":aero-common"))
+    implementation(project(":aero-module-api-bungee"))
 
     testImplementation("net.md-5:bungeecord-api:1.21-R0.3") {
         exclude(group = "com.mojang")

@@ -3,12 +3,14 @@ package com.aelion.aero.common.config;
 import com.fasterxml.jackson.core.JsonLocation;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 import org.yaml.snakeyaml.LoaderOptions;
@@ -170,6 +172,30 @@ public final class AeroConfigLoader {
             return YAML.readValue(in, Map.class);
         } catch (JsonProcessingException e) {
             throw sanitizedYamlParseException("config.yml", e);
+        }
+    }
+
+    /**
+     * Parse a small YAML file into a map, with the same limits as {@code config.yml}.
+     *
+     * @return the values, empty for an empty file
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> parseYamlMap(byte[] yaml, String fileName) throws IOException {
+        if (yaml.length > MAX_CONFIG_FILE_BYTES) {
+            throw new IOException(fileName + " exceeds maximum allowed size (" + MAX_CONFIG_FILE_BYTES + " bytes)");
+        }
+        try {
+            JsonNode root = YAML.readTree(yaml);
+            if (root == null || root.isMissingNode() || root.isNull()) {
+                return new LinkedHashMap<String, Object>();
+            }
+            if (!root.isObject()) {
+                throw new IOException(fileName + " must contain settings, not a single value or list");
+            }
+            return YAML.convertValue(root, LinkedHashMap.class);
+        } catch (JsonProcessingException e) {
+            throw sanitizedYamlParseException(fileName, e);
         }
     }
 

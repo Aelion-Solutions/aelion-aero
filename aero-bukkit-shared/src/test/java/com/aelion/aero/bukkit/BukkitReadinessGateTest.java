@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aelion.aero.api.AeroFleetService;
+import com.aelion.aero.bukkit.module.BukkitModulePlatform;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.ControlApi;
 import com.aelion.aero.common.api.CreateGroupRequest;
@@ -22,6 +23,7 @@ import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.ReadinessGateConfig;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.json.AeroJson;
+import com.aelion.aero.common.module.ModuleManager;
 import com.aelion.aero.common.readiness.ReadinessSnapshot;
 import com.aelion.aero.common.readiness.ReadinessState;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -32,6 +34,8 @@ import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -41,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
@@ -48,6 +53,7 @@ import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class BukkitReadinessGateTest {
 
@@ -565,6 +571,48 @@ class BukkitReadinessGateTest {
                 fleet.readinessState();
             }
         }
+    }
+
+    @Test
+    void keepsPlayersOutWhenARequiredModuleIsMissing(@TempDir Path folder) throws Exception {
+        Files.write(folder.resolve("modules.json"), ("{\"schema\": 1, \"modules\": [{\"id\": \"party\", "
+                + "\"version\": \"1.0.0\", \"file\": \"party-1.0.0.jar\", \"sha256\": \""
+                + String.join("", Collections.nCopies(64, "0"))
+                + "\", \"required\": true}]}").getBytes(StandardCharsets.UTF_8));
+        ModuleManager modules = new ModuleManager(folder, Collections.emptyList(), new BukkitModulePlatform(null) {
+            @Override
+            public boolean isPluginInstalled(String name) {
+                return false;
+            }
+
+            @Override
+            public void write(Level level, String message, Throwable error) {
+                // The missing module is what this test wants.
+            }
+        });
+        AeroConfig config = new AeroConfig("", "", "", AeroConfig.ControlConfig.disabled());
+        assertFalse(config.readinessGate().enabled());
+
+        BukkitReadinessGate gate = new BukkitReadinessGate(
+                null, new AtomicReference<>(config), () -> { }, () -> null, modules);
+        assertEquals(ReadinessState.PENDING, gate.state());
+        modules.start(null);
+        gate.onPostEnableTick();
+
+        assertFalse(modules.provides("module:party"));
+        AsyncPlayerPreLoginEvent login = new AsyncPlayerPreLoginEvent(
+                "Steve", InetAddress.getByName("127.0.0.1"), UUID.randomUUID());
+        gate.onAsyncPlayerPreLogin(login);
+        assertEquals(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, login.getLoginResult());
+    }
+
+    @Test
+    void staysOffWithoutAModuleList(@TempDir Path folder) {
+        ModuleManager modules = new ModuleManager(folder, Collections.emptyList(), new BukkitModulePlatform(null));
+        AeroConfig config = new AeroConfig("", "", "", AeroConfig.ControlConfig.disabled());
+        BukkitReadinessGate gate = new BukkitReadinessGate(
+                null, new AtomicReference<>(config), () -> { }, () -> null, modules);
+        assertFalse(gate.isEnabled());
     }
 
     private static Player stubPlayer(String name) {
