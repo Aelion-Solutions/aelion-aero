@@ -52,9 +52,9 @@ jobs:
               echo "::error::Invalid version override format"
               exit 1
             fi
-            bash ./gradlew "${TASKS[@]}" --no-daemon -Pversion="$VERSION_OVERRIDE"
+            bash ./gradlew "${TASKS[@]}" --no-daemon --continue -Pversion="$VERSION_OVERRIDE"
           else
-            bash ./gradlew "${TASKS[@]}" --no-daemon
+            bash ./gradlew "${TASKS[@]}" --no-daemon --continue
           fi
         env:
           VERSION_OVERRIDE: ${{ inputs.version }}

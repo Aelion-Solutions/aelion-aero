@@ -226,7 +226,7 @@ jobs:
           MVN_USER: ${{ secrets.MVN_USER }}
           MVN_TOKEN: ${{ secrets.MVN_TOKEN }}
         run: |
-          bash ./gradlew --no-daemon -Pversion="$VERSION" \
+          bash ./gradlew --no-daemon --continue -Pversion="$VERSION" \
             :aero-api:publish \
             :aero-module-api:publish \
             :aero-module-api-bukkit:publish \
