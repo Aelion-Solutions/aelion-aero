@@ -23,8 +23,8 @@ final class ModuleFleet implements AeroFleetService {
     private final AeroFleetService fleet;
     private final ModuleClassLoader loader;
     private final ModuleScope scope;
-    private final Map<Consumer<FleetSnapshot>, Consumer<FleetSnapshot>> listeners =
-            new HashMap<Consumer<FleetSnapshot>, Consumer<FleetSnapshot>>();
+    private final Map<Consumer<FleetSnapshot>, Listener> listeners =
+            new HashMap<Consumer<FleetSnapshot>, Listener>();
 
     ModuleFleet(AeroFleetService fleet, ModuleClassLoader loader, ModuleScope scope) {
         this.fleet = fleet;
@@ -48,8 +48,7 @@ final class ModuleFleet implements AeroFleetService {
             return;
         }
         scope.requireOpen();
-        Consumer<FleetSnapshot> wrapped =
-                snapshot -> scope.run("a fleet listener", () -> listener.accept(snapshot));
+        Listener wrapped = new Listener(listener);
         synchronized (listeners) {
             if (listeners.containsKey(listener)) {
                 return;
@@ -65,17 +64,14 @@ final class ModuleFleet implements AeroFleetService {
             take(listener);
             throw e;
         }
-        scope.onClose(() -> {
-            if (take(listener) != null) {
-                fleet.removeFleetListener(wrapped);
-            }
-        });
+        scope.onClose(wrapped.cleanup);
     }
 
     @Override
     public void removeFleetListener(Consumer<FleetSnapshot> listener) {
-        Consumer<FleetSnapshot> wrapped = take(listener);
+        Listener wrapped = take(listener);
         if (wrapped != null) {
+            scope.forget(wrapped.cleanup);
             as(() -> {
                 fleet.removeFleetListener(wrapped);
                 return null;
@@ -83,7 +79,27 @@ final class ModuleFleet implements AeroFleetService {
         }
     }
 
-    private Consumer<FleetSnapshot> take(Consumer<FleetSnapshot> listener) {
+    private final class Listener implements Consumer<FleetSnapshot> {
+        private final Consumer<FleetSnapshot> target;
+        private final Runnable cleanup = this::remove;
+
+        Listener(Consumer<FleetSnapshot> target) {
+            this.target = target;
+        }
+
+        @Override
+        public void accept(FleetSnapshot snapshot) {
+            scope.run("a fleet listener", () -> target.accept(snapshot));
+        }
+
+        private void remove() {
+            if (take(target) != null) {
+                fleet.removeFleetListener(this);
+            }
+        }
+    }
+
+    private Listener take(Consumer<FleetSnapshot> listener) {
         synchronized (listeners) {
             return listeners.remove(listener);
         }

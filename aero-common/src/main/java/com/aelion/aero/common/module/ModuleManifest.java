@@ -1,18 +1,11 @@
 package com.aelion.aero.common.module;
 
-import com.aelion.aero.common.json.AeroJson;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.jar.JarFile;
 import java.util.regex.Pattern;
-import java.util.zip.ZipEntry;
 
 /** {@code aero-module.json} from a module JAR. */
 final class ModuleManifest {
@@ -70,38 +63,21 @@ final class ModuleManifest {
         return value.isTextual() && !value.textValue().trim().isEmpty() ? value.textValue().trim() : null;
     }
 
-    static ModuleManifest read(Path jar) throws ModuleException {
-        try (JarFile file = new JarFile(jar.toFile())) {
-            ZipEntry entry = file.getEntry(FILE_NAME);
-            if (entry == null) {
-                throw new ModuleException("The JAR has no " + FILE_NAME);
-            }
-            JsonNode root;
-            try (InputStream in = file.getInputStream(entry)) {
-                root = AeroJson.mapper().readTree(readLimited(in));
-            }
-            if (root == null || !root.isObject()) {
-                throw new ModuleException(FILE_NAME + " is not a JSON object");
-            }
-            return new ModuleManifest(root);
-        } catch (JsonProcessingException e) {
-            throw new ModuleException(FILE_NAME + " is not valid JSON", e);
+    static ModuleManifest read(ModuleJar jar) throws ModuleException {
+        byte[] json = jar.file(FILE_NAME, MAX_BYTES);
+        if (json == null) {
+            throw new ModuleException("The JAR has no " + FILE_NAME);
+        }
+        JsonNode root;
+        try {
+            root = ModuleList.JSON.readTree(json);
         } catch (IOException e) {
-            throw new ModuleException("The JAR cannot be opened: " + e.getMessage(), e);
+            throw new ModuleException(FILE_NAME + " is not valid JSON", e);
         }
-    }
-
-    private static byte[] readLimited(InputStream in) throws IOException, ModuleException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[4096];
-        int read;
-        while ((read = in.read(buffer)) != -1) {
-            out.write(buffer, 0, read);
-            if (out.size() > MAX_BYTES) {
-                throw new ModuleException(FILE_NAME + " is larger than " + MAX_BYTES + " bytes");
-            }
+        if (root == null || !root.isObject()) {
+            throw new ModuleException(FILE_NAME + " is not a JSON object");
         }
-        return out.toByteArray();
+        return new ModuleManifest(root);
     }
 
     private static String text(JsonNode root, String field, Pattern pattern, boolean needed) throws ModuleException {

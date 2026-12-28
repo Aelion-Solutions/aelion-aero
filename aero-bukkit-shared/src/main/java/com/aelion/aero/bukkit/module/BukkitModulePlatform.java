@@ -2,7 +2,6 @@ package com.aelion.aero.bukkit.module;
 
 import com.aelion.aero.common.module.ModuleContextBase;
 import com.aelion.aero.common.module.ModulePlatform;
-import java.nio.file.Path;
 import java.util.logging.Level;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -44,11 +43,6 @@ public class BukkitModulePlatform implements ModulePlatform {
             }
         }
         return null;
-    }
-
-    @Override
-    public Path pluginDataFolder(String name) {
-        return aero.getDataFolder().toPath().resolveSibling(name);
     }
 
     @Override

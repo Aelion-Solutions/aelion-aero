@@ -7,7 +7,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -33,6 +35,7 @@ final class ModuleJars {
         private String body = "";
         private String config;
         private Path classpath;
+        private final Map<String, String> files = new LinkedHashMap<String, String>();
 
         private Jar(String id) {
             this.id = id;
@@ -61,6 +64,12 @@ final class ModuleJars {
             return this;
         }
 
+        /** Another file in the JAR. */
+        Jar file(String name, String content) {
+            files.put(name, content);
+            return this;
+        }
+
         Jar uses(Path otherJar) {
             this.classpath = otherJar;
             return this;
@@ -84,6 +93,9 @@ final class ModuleJars {
             }
             Path jar = Files.createDirectories(aero.resolve("modules")).resolve(id + "-1.0.0.jar");
             try (OutputStream out = Files.newOutputStream(jar); ZipOutputStream zip = new ZipOutputStream(out)) {
+                for (Map.Entry<String, String> file : files.entrySet()) {
+                    put(zip, file.getKey(), file.getValue().getBytes(StandardCharsets.UTF_8));
+                }
                 put(zip, "aero-module.json", ("{\"id\": \"" + id + "\", \"version\": \"1.0.0\", " + manifest + "}")
                         .getBytes(StandardCharsets.UTF_8));
                 if (config != null) {

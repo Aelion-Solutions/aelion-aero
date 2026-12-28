@@ -225,6 +225,10 @@ public final class AeroCommandMessages {
             lines.add(AeroCommandStyle.info("This server has no modules."));
             return lines;
         }
+        if (report.isStarting()) {
+            lines.add(AeroCommandStyle.info("The modules are still starting."));
+            return lines;
+        }
         if (report.error() != null) {
             lines.add(AeroCommandStyle.error("No modules loaded: " + Strings.sanitizePlainChat(report.error(), 256)));
         } else if (report.modules().isEmpty()) {
@@ -237,7 +241,7 @@ public final class AeroCommandMessages {
             } else {
                 line = "§c" + line + " §7(" + Strings.sanitizePlainChat(module.getReason(), 256) + "§7)";
             }
-            String version = module.getVersion().isEmpty() ? "" : " " + module.getVersion();
+            String version = module.getVersion() == null ? "" : " " + module.getVersion();
             lines.add(AeroCommandStyle.label(module.getId() + version, line));
         }
         return lines;

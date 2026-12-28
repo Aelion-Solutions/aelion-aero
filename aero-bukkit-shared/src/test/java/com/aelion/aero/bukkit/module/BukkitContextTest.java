@@ -1,18 +1,24 @@
 package com.aelion.aero.bukkit.module;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
+import com.aelion.aero.module.ModulePlayer;
 import com.aelion.aero.module.ModuleText;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.UUID;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 
 class BukkitContextTest {
@@ -39,6 +45,18 @@ class BukkitContextTest {
         assertNull(components[1].getClickEvent());
         assertNull(components[1].getHoverEvent());
         assertEquals(" or not", components[1].toPlainText());
+    }
+
+    @Test
+    void knowsPlayersFromTheConsole() {
+        UUID id = UUID.randomUUID();
+        Player player = stub(Player.class, (p, method, args) -> "getUniqueId".equals(method.getName()) ? id : null);
+        assertEquals(id, ((ModulePlayer) BukkitSender.of(player)).id());
+        assertFalse(BukkitSender.of(stub(CommandSender.class, (p, method, args) -> null)) instanceof ModulePlayer);
+    }
+
+    private static <T> T stub(Class<T> type, InvocationHandler handler) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, handler));
     }
 
     @Test

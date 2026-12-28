@@ -3,7 +3,6 @@ package com.aelion.aero.bungee.module;
 import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.module.ModuleContextBase;
 import com.aelion.aero.common.module.ModulePlatform;
-import java.nio.file.Path;
 import java.util.logging.Level;
 import net.md_5.bungee.api.plugin.Plugin;
 
@@ -42,11 +41,6 @@ public final class BungeeModulePlatform implements ModulePlatform {
     @Override
     public boolean isPluginEnabled(String name) {
         return isPluginInstalled(name);
-    }
-
-    @Override
-    public Path pluginDataFolder(String name) {
-        return aero.getDataFolder().toPath().resolveSibling(name);
     }
 
     @Override

@@ -1,7 +1,5 @@
 package com.aelion.aero.common.module;
 
-import java.nio.file.Path;
-
 /** What the module loader needs from Bukkit, Velocity or BungeeCord. */
 public interface ModulePlatform extends ModuleScope.Log {
 
@@ -16,9 +14,6 @@ public interface ModulePlatform extends ModuleScope.Log {
 
     /** Whether a plugin with this name is installed and enabled. */
     boolean isPluginEnabled(String name);
-
-    /** Where a plugin with this name keeps its files. The folder does not have to exist. */
-    Path pluginDataFolder(String name);
 
     /** Create the context a module gets. */
     ModuleContextBase createContext(ModuleContextBase.Parts parts);

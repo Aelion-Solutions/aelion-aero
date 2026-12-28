@@ -43,8 +43,9 @@ final class BukkitContext extends ModuleContextBase implements BukkitModuleConte
     @Override
     public void registerListener(Listener listener) {
         scope().requireOpen();
-        aero.getServer().getPluginManager().registerEvents(listener, aero);
+        // First, because registering may fail after some of the listener's methods.
         scope().onClose(() -> HandlerList.unregisterAll(listener));
+        aero.getServer().getPluginManager().registerEvents(listener, aero);
     }
 
     @Override
@@ -78,13 +79,13 @@ final class BukkitContext extends ModuleContextBase implements BukkitModuleConte
 
         @Override
         public boolean execute(CommandSender sender, String label, String[] args) {
-            runCommand(command, new BukkitSender(sender), args);
+            runCommand(command, BukkitSender.of(sender), args);
             return true;
         }
 
         @Override
         public List<String> tabComplete(CommandSender sender, String alias, String[] args) {
-            return completeCommand(command, new BukkitSender(sender), args);
+            return completeCommand(command, BukkitSender.of(sender), args);
         }
     }
 

@@ -21,6 +21,10 @@ class BukkitSender implements ModuleSender {
         this.sender = sender;
     }
 
+    static BukkitSender of(CommandSender sender) {
+        return sender instanceof Player ? new OfPlayer((Player) sender) : new BukkitSender(sender);
+    }
+
     @Override
     public String name() {
         return sender.getName();

@@ -51,8 +51,9 @@ final class VelocityContext extends ModuleContextBase implements VelocityModuleC
     @Override
     public void registerListener(Object listener) {
         scope().requireOpen();
-        proxy.getEventManager().register(aero, listener);
+        // First, because registering may fail after some of the listener's methods.
         scope().onClose(() -> proxy.getEventManager().unregisterListener(aero, listener));
+        proxy.getEventManager().register(aero, listener);
     }
 
     @Override

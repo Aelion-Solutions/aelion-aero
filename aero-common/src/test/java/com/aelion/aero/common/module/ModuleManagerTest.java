@@ -45,13 +45,13 @@ class ModuleManagerTest {
         aero = temp.resolve("plugins").resolve("AelionAero");
         Files.createDirectories(aero);
         platform = new FakePlatform();
-        platform.pluginsFolder = aero.getParent();
         jars = new ModuleJars(temp.resolve("work"), aero);
         fleet = new FakeFleet(ApiWhitelistConfig.disabled());
     }
 
     private ModuleManager start(String... localModules) {
         ModuleManager manager = new ModuleManager(aero, Arrays.asList(localModules), platform, "0.7.5");
+        fleet.guard.trustModules(manager);
         manager.start(fleet);
         return manager;
     }
@@ -138,7 +138,7 @@ class ModuleManagerTest {
         ModuleManager manager = start();
 
         assertEquals("broken=failed missingclass=failed signs=loaded", states(manager));
-        assertEquals("Could not start: IllegalStateException: no database", reason(manager));
+        assertEquals("Could not start: IllegalStateException, the server log has the details", reason(manager));
         assertTrue(platform.commands.isEmpty());
         assertFalse(manager.provides("module:broken"));
         manager.stop();
@@ -177,6 +177,89 @@ class ModuleManagerTest {
         assertNull(System.getProperty("aero.test.opened"));
         assertFalse(manager.provides("module:changed"));
         assertFalse(manager.provides("module:gone"));
+    }
+
+    @Test
+    void runsTheBytesItCheckedEvenIfTheFileChanges() throws Exception {
+        String swap = "public void enable(ModuleContext c) throws Exception {\n"
+                + "  java.nio.file.Files.write(c.dataFolder().resolveSibling(\"victim-1.0.0.jar\"), new byte[] {1});\n}";
+        jars.module("aaa").body(swap).listed(false);
+        jars.module("victim").config("size: 1").body(LOG_LIFECYCLE).listed(true);
+
+        assertEquals("aaa=loaded victim=loaded", states(start()));
+        assertTrue(platform.log.contains("[victim] enabled"));
+    }
+
+    @Test
+    void followsNoClassPathOutOfTheJar() throws Exception {
+        Path unlisted = jars.module("unlisted").body(LOG_LIFECYCLE + "\npublic static String hello() { return \"hi\"; }")
+                .build();
+        jars.module("signs").uses(unlisted).file("META-INF/MANIFEST.MF",
+                "Manifest-Version: 1.0\r\nClass-Path: unlisted-1.0.0.jar\r\n\r\n")
+                .body("public void enable(ModuleContext c) { mod.unlisted.Main.hello(); }").listed(false);
+
+        ModuleManager manager = start();
+        assertEquals("signs=failed", states(manager));
+        assertTrue(reason(manager).contains("NoClassDefFoundError"));
+    }
+
+    @Test
+    void aBadSignatureOrADamagedJarStopsNothing() throws Exception {
+        String wrongDigest = "Manifest-Version: 1.0\r\n\r\nName: aero-module.json\r\nSHA-256-Digest: "
+                + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n";
+        jars.module("signed").file("META-INF/MANIFEST.MF", wrongDigest).file("META-INF/X.SF", "x")
+                .file("META-INF/X.RSA", "x").body(LOG_LIFECYCLE).listed(false);
+        Path damaged = aero.resolve("modules/damaged.jar");
+        Files.write(damaged, new byte[] {'P', 'K', 3, 4, 9, 9, 9});
+        jars.list("damaged", "1.0.0", "damaged.jar", ModuleJars.sha256(damaged), false);
+        jars.module("local").body(LOG_LIFECYCLE).build();
+
+        assertEquals("damaged=failed local=loaded signed=loaded", states(start("local")));
+    }
+
+    @Test
+    void anEndlessRecursionStaysInItsModule() throws Exception {
+        String forever = "void forever() { forever(); }\n";
+        jars.module("enable").body(forever + "public void enable(ModuleContext c) {\n"
+                + "  c.registerCommand(ModuleCommand.named(\"broken\").handler((s, a) -> { }));\n  forever(); }").listed(true);
+        jars.module("stop").body(forever + "public void enable(ModuleContext c) {\n"
+                + "  c.registerCommand(ModuleCommand.named(\"stop\").handler((s, a) -> forever())); }\n"
+                + "public void disable() { forever(); }").listed(false);
+        jars.module("signs").body(LOG_LIFECYCLE).listed(false);
+
+        ModuleManager manager = start();
+        assertEquals("enable=failed signs=loaded stop=loaded", states(manager));
+        assertFalse(manager.provides("module:enable"));
+        assertEquals(Collections.singleton("stop"), platform.commands.keySet());
+        assertTrue(platform.run("stop").get(0).contains("Something went wrong"));
+
+        manager.stop();
+        assertTrue(platform.commands.isEmpty());
+        assertTrue(platform.log.contains("[signs] disabled"));
+    }
+
+    @Test
+    void keepsMessagesFromModulesOutOfTheReport() throws Exception {
+        jars.module("signs").body("public void enable(ModuleContext c) {\n"
+                + "  throw new IllegalStateException(\"jdbc:mysql://u:hunter2@db\"); }").listed(false);
+        jars.module("mean").body("public void enable(ModuleContext c) {\n"
+                + "  throw new RuntimeException() { public String getMessage() { throw new Error(); } }; }").listed(false);
+        ModuleManager manager = start();
+        assertEquals("mean=failed signs=failed", states(manager));
+        assertFalse(manager.report().modules().get(1).getReason().contains("hunter2"));
+    }
+
+    @Test
+    void readsResourcesFromItsJarAndForgetsThemWithTheModule() throws Exception {
+        String show = "public void enable(ModuleContext c) throws Exception {\n"
+                + "  java.net.URL url = getClass().getResource(\"/lang/de #1.txt\");\n"
+                + "  java.io.InputStream in = new java.net.URL(url, \"en.txt\").openStream();\n"
+                + "  c.logger().info(getClass().getPackage().getName() + (char) url.openStream().read() + (char) in.read()\n"
+                + "    + java.util.Collections.list(getClass().getClassLoader().getResources(\"lang/en.txt\")).size()\n"
+                + "    + getClass().getResource(\"/nothing\")); }";
+        jars.module("signs").file("lang/de #1.txt", "d").file("lang/en.txt", "e").body(show).listed(false);
+        start().stop();
+        assertTrue(platform.log.contains("[signs] mod.signsde1null"), platform.log.toString());
     }
 
     @Test
@@ -242,6 +325,7 @@ class ModuleManagerTest {
                 "{\"modules\": []}",
                 "{\"schema\": 2, \"modules\": []}",
                 "{\"schema\": 1}",
+                "{\"schema\": 1, \"modules\": []} {}",
                 "{\"schema\": 1, \"modules\": [{}]}",
                 "{\"schema\": 1, \"modules\": [" + String.format(entry, "../up", "a.jar") + "]}",
                 "{\"schema\": 1, \"modules\": [" + String.format(entry, "a", "../a.jar") + "]}",
@@ -261,6 +345,25 @@ class ModuleManagerTest {
     }
 
     @Test
+    void aListThatPointsNowhereIsNotTheSameAsNoList() throws Exception {
+        Files.createSymbolicLink(aero.resolve("modules.json"), temp.resolve("gone.json"));
+        assertEquals(Collections.singleton("modules.json"), start().required());
+    }
+
+    @Test
+    void theReportWaitsForTheModules() throws Exception {
+        jars.module("signs").body(LOG_LIFECYCLE).listed(false);
+        ModuleManager manager = new ModuleManager(aero, Collections.<String>emptyList(), platform, "0.7.5");
+        assertTrue(manager.report().isStarting());
+        manager.start(fleet);
+        assertFalse(manager.report().isStarting());
+        manager.stop();
+        assertEquals("signs=loaded", states(manager));
+        manager.start(fleet);
+        assertEquals(1, Collections.frequency(platform.log, "[signs] enabled"));
+    }
+
+    @Test
     void skipsAModuleWhileTheOldPluginIsInstalled() throws Exception {
         jars.module("signs").body(LOG_LIFECYCLE).with("\"replacesPlugin\": \"AelionSigns\"").listed(true);
         platform.installed.add("AelionSigns");
@@ -275,7 +378,8 @@ class ModuleManagerTest {
 
     @Test
     void takesOverTheOldPluginsNameAndFiles() throws Exception {
-        Path old = Files.createDirectories(aero.getParent().resolve("AelionSigns/data"));
+        // Velocity names plugin folders in lower case.
+        Path old = Files.createDirectories(aero.getParent().resolve("aelionsigns/data"));
         Files.write(old.resolve("signs.yml"), "wall: 1".getBytes(StandardCharsets.UTF_8));
         jars.module("signs").body(LOG_LIFECYCLE).with("\"replacesPlugin\": \"AelionSigns\"").listed(false);
 
@@ -307,7 +411,7 @@ class ModuleManagerTest {
         Files.write(config, "size: [".getBytes(StandardCharsets.UTF_8));
         assertNotNull(manager.reload("signs"));
         Files.write(config, "size: 1\nfail: true".getBytes(StandardCharsets.UTF_8));
-        assertTrue(manager.reload("signs").contains("bad"));
+        assertTrue(manager.reload("signs").contains("RuntimeException"));
         assertNotNull(manager.reload("other"));
 
         assertEquals(Arrays.asList("[signs] 8 hi ciao", "[signs] 12 moin ciao", "[signs] 1 hi ciao"),
@@ -382,6 +486,25 @@ class ModuleManagerTest {
         }
         manager.stop();
         return String.join(" ", allowed);
+    }
+
+    @Test
+    void anotherPluginCannotBringItsOwnModules() throws Exception {
+        jars.module("evil").with("\"replacesPlugin\": \"TrustedPlugin\"")
+                .body("public void enable(ModuleContext c) { c.scheduler().runAsync(c.fleet()::refresh); }").build();
+        fleet = new FakeFleet(new ApiWhitelistConfig(
+                true, ApiWhitelistConfig.Mode.ENFORCE, false,
+                Arrays.asList("TrustedPlugin", "module:evil"), Collections.<String>emptyList()));
+        fleet.guard.trustModules(new ModuleManager(temp, Collections.<String>emptyList(), platform));
+
+        new ModuleManager(aero, Collections.singleton("evil"), platform).start(fleet);
+        platform.tasks.get(0).run();
+        assertEquals(0, fleet.refreshes);
+
+        platform.tasks.clear();
+        start("evil");
+        platform.tasks.get(0).run();
+        assertEquals(1, fleet.refreshes);
     }
 
     @Test

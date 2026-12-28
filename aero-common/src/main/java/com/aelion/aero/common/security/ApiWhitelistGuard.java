@@ -3,6 +3,7 @@ package com.aelion.aero.common.security;
 import com.aelion.aero.common.config.AeroConfig.ApiWhitelistConfig;
 import com.aelion.aero.common.module.ModuleCaller;
 import com.aelion.aero.common.module.ModuleClassLoader;
+import com.aelion.aero.common.module.ModuleManager;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -37,6 +38,7 @@ public final class ApiWhitelistGuard {
     private final Supplier<ApiWhitelistConfig> configSupplier;
     private final Function<Class<?>, String> pluginNameResolver;
     private final BiConsumer<String, Throwable> logger;
+    private volatile ModuleManager modules;
     private final Map<String, Long> lastWarningAt = new ConcurrentHashMap<String, Long>();
 
     public ApiWhitelistGuard(
@@ -47,6 +49,20 @@ public final class ApiWhitelistGuard {
         this.configSupplier = configSupplier;
         this.pluginNameResolver = pluginNameResolver;
         this.logger = logger;
+    }
+
+    /**
+     * Name the manager whose modules {@code api.whitelist} may allow by id. Modules of any other
+     * manager are refused: every plugin can create one, with any id it likes.
+     */
+    public void trustModules(ModuleManager modules) {
+        this.modules = modules;
+    }
+
+    private boolean isTrusted(ClassLoader loader) {
+        ModuleManager trusted = modules;
+        return trusted != null && loader instanceof ModuleClassLoader
+                && trusted.owns((ModuleClassLoader) loader);
     }
 
     /**
@@ -65,6 +81,10 @@ public final class ApiWhitelistGuard {
             return;
         }
         ModuleClassLoader module = ModuleCaller.current();
+        if (module != null && !isTrusted(module)) {
+            enforceDenied(cfg, methodName, null, "unknown module");
+            return;
+        }
         boolean moduleAllowed = module != null && isAllowedModule(cfg, module);
         CallerChain chain = resolveCallerChain();
         if (module != null && !moduleAllowed && !containsModule(chain, module)) {
@@ -174,7 +194,7 @@ public final class ApiWhitelistGuard {
         if (callerClass == null || pluginNameResolver == null) {
             return null;
         }
-        if (callerClass.getClassLoader() instanceof ModuleClassLoader) {
+        if (isTrusted(callerClass.getClassLoader())) {
             return ((ModuleClassLoader) callerClass.getClassLoader()).callerNames().get(0);
         }
         try {
@@ -184,7 +204,7 @@ public final class ApiWhitelistGuard {
         }
     }
 
-    private static boolean isAllowedExternalCaller(
+    private boolean isAllowedExternalCaller(
             ApiWhitelistConfig cfg,
             Class<?> callerClass,
             String className,
@@ -196,6 +216,9 @@ public final class ApiWhitelistGuard {
             return false;
         }
         if (callerClass != null && callerClass.getClassLoader() instanceof ModuleClassLoader) {
+            if (!isTrusted(callerClass.getClassLoader())) {
+                return false;
+            }
             for (String name : ((ModuleClassLoader) callerClass.getClassLoader()).callerNames()) {
                 if (cfg.isAllowed(name, className)) {
                     return true;

@@ -151,6 +151,7 @@ public final class BukkitAeroBootstrap {
     }
 
     private void startModules() {
+        fleetService.trustModules(modules);
         modules.start(fleetService.publicFacade());
         if (modules.report().active()) {
             selfStatusReporter.triggerNow();
@@ -261,7 +262,6 @@ public final class BukkitAeroBootstrap {
         ready.set(false);
         if (modules != null) {
             modules.stop();
-            modules = null;
         }
         if (readinessGate != null) {
             readinessGate.stop();
@@ -280,6 +280,8 @@ public final class BukkitAeroBootstrap {
             selfStatusReporter.stop();
             selfStatusReporter = null;
         }
+        // Last, so that a status sent until now still names the modules.
+        modules = null;
         if (telemetryCollector != null) {
             telemetryCollector.stop();
             telemetryCollector = null;

@@ -2,9 +2,12 @@ package com.aelion.aero.common.module;
 
 import com.aelion.aero.common.json.AeroJson;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectReader;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,6 +24,9 @@ import java.util.regex.Pattern;
 final class ModuleList {
 
     static final String FILE_NAME = "modules.json";
+    /** Refuses files with anything after the JSON object. */
+    static final ObjectReader JSON =
+            AeroJson.mapper().reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     static final int SCHEMA = 1;
     static final int MAX_MODULES = 64;
     private static final long MAX_BYTES = 256L * 1024L;
@@ -63,7 +69,7 @@ final class ModuleList {
      */
     static ModuleList read(Path dataFolder) throws ModuleException {
         Path file = dataFolder.resolve(FILE_NAME);
-        if (Files.notExists(file)) {
+        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
         JsonNode root;
@@ -71,10 +77,10 @@ final class ModuleList {
             if (Files.size(file) > MAX_BYTES) {
                 throw new ModuleException(FILE_NAME + " is larger than " + MAX_BYTES + " bytes");
             }
-            root = AeroJson.mapper().readTree(Files.readAllBytes(file));
+            root = JSON.readTree(Files.readAllBytes(file));
         } catch (JsonProcessingException e) {
             throw new ModuleException(FILE_NAME + " is not valid JSON", e);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             throw new ModuleException(FILE_NAME + " cannot be read: " + e.getClass().getSimpleName(), e);
         }
         return parse(root);

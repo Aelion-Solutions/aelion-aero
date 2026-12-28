@@ -160,7 +160,8 @@ public final class AeroVelocityPlugin {
         modules = new ModuleManager(
                 dataDirectory,
                 aeroConfig.localModules(),
-                new VelocityModulePlatform(this, proxy, logger, dataDirectory, reservations));
+                new VelocityModulePlatform(this, proxy, logger, reservations));
+        fleetService.trustModules(modules);
         modules.start(fleetService);
         moduleReporter = new ProxyModuleReporter(this::moduleReport, this::panelClient);
         moduleReporter.start(aeroIo);

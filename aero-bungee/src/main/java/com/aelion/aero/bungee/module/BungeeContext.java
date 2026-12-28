@@ -56,8 +56,9 @@ final class BungeeContext extends ModuleContextBase implements BungeeModuleConte
     @Override
     public void registerListener(Listener listener) {
         scope().requireOpen();
-        plugins().registerListener(aero, listener);
+        // First, because registering may fail after some of the listener's methods.
         scope().onClose(() -> plugins().unregisterListener(listener));
+        plugins().registerListener(aero, listener);
     }
 
     @Override

@@ -129,6 +129,7 @@ public final class AeroBungeePlugin extends Plugin {
         getProxy().getPluginManager().registerCommand(this, new AeroBungeeCommand(this));
         modules = new ModuleManager(
                 getDataFolder().toPath(), aeroConfig.localModules(), new BungeeModulePlatform(this, reservations));
+        fleetService.trustModules(modules);
         modules.start(fleetService);
         moduleReporter = new ProxyModuleReporter(this::moduleReport, this::panelClient);
         moduleReporter.start(aeroIo);

@@ -6,7 +6,6 @@ import com.aelion.aero.module.ModuleScheduler;
 import com.aelion.aero.module.ModuleSender;
 import com.aelion.aero.module.ModuleTask;
 import com.aelion.aero.module.ModuleText;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -28,7 +27,6 @@ final class FakePlatform implements ModulePlatform {
     final Set<String> enabled = new HashSet<String>();
     final List<Runnable> tasks = new ArrayList<Runnable>();
     final Map<String, FakeContext> commands = new HashMap<String, FakeContext>();
-    Path pluginsFolder;
 
     @Override
     public String key() {
@@ -48,11 +46,6 @@ final class FakePlatform implements ModulePlatform {
     @Override
     public boolean isPluginEnabled(String name) {
         return enabled.contains(name);
-    }
-
-    @Override
-    public Path pluginDataFolder(String name) {
-        return pluginsFolder.resolve(name);
     }
 
     @Override

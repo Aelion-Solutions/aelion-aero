@@ -52,11 +52,19 @@ public final class ModuleScope {
     public <T> T call(String what, T fallback, ModuleCaller.Call<T> code) {
         try {
             return callOrThrow(code);
-        } catch (VirtualMachineError e) {
-            throw e;
         } catch (Throwable e) {
-            log.write(Level.SEVERE, prefix + "Error in " + what, e);
+            // Also StackOverflowError and the like: a bug in a module must not stop the server.
+            write(log, Level.SEVERE, prefix + "Error in " + what, e);
             return fallback;
+        }
+    }
+
+    /** Log an error that module code made. Its message comes from the module too and may fail. */
+    static void write(Log log, Level level, String message, Throwable error) {
+        try {
+            log.write(level, message, error);
+        } catch (Throwable e) {
+            log.write(level, message + " (" + error.getClass().getName() + ")", null);
         }
     }
 
@@ -112,10 +120,8 @@ public final class ModuleScope {
         for (Runnable cleanup : pending) {
             try {
                 cleanup.run();
-            } catch (VirtualMachineError e) {
-                throw e;
             } catch (Throwable e) {
-                log.write(Level.WARNING, prefix + "Could not remove everything the module registered", e);
+                write(log, Level.WARNING, prefix + "Could not remove everything the module registered", e);
             }
         }
     }

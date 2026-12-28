@@ -5,27 +5,25 @@ import com.aelion.aero.common.AeroVersion;
 import com.aelion.aero.common.util.Strings;
 import com.aelion.aero.module.AeroModule;
 import com.aelion.aero.module.ModuleConfig;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,9 +49,10 @@ public final class ModuleManager {
         final String id;
         final ModuleList.Entry entry;
         String version = "";
-        Path jar;
-        ModuleManifest manifest;
-        ModuleState state;
+        ModuleJar jar;
+        Path file;
+        volatile ModuleManifest manifest;
+        volatile ModuleState state;
         String reason;
         ModuleClassLoader loader;
         ModuleScope scope;
@@ -79,7 +78,11 @@ public final class ModuleManager {
     private final String listError;
     private final Map<String, Slot> slots = new TreeMap<String, Slot>();
     private final List<Slot> started = new ArrayList<Slot>();
-    private volatile ModuleReport report = ModuleReport.off();
+    /** Loaders of the modules that may run code now, see {@link #owns}. */
+    private final Set<ModuleClassLoader> loaders =
+            Collections.newSetFromMap(new ConcurrentHashMap<ModuleClassLoader, Boolean>());
+    private volatile ModuleReport report;
+    private boolean stopped;
 
     /**
      * Reads the list, but loads nothing yet.
@@ -105,6 +108,7 @@ public final class ModuleManager {
         }
         this.listError = error;
         this.active = list != null || error != null || !localModules.isEmpty();
+        this.report = active ? ModuleReport.starting() : ModuleReport.off();
         if (list != null) {
             for (ModuleList.Entry entry : list.entries()) {
                 slots.put(entry.id, new Slot(entry.id, entry));
@@ -159,21 +163,29 @@ public final class ModuleManager {
         return false;
     }
 
-    /** Result of {@link #start}; off until then. */
+    /**
+     * Whether this manager made the class loader and its module may run. The access check asks, since
+     * other plugins can create a manager for modules of their own.
+     */
+    public boolean owns(ModuleClassLoader loader) {
+        return loaders.contains(loader);
+    }
+
+    /** Result of {@link #start}. */
     public ModuleReport report() {
         return report;
     }
 
     /** Load and start all modules. A module that fails does not stop the others. */
-    public void start(AeroFleetService fleet) {
-        if (!active) {
+    public synchronized void start(AeroFleetService fleet) {
+        if (!active || stopped) {
             return;
         }
         for (Slot slot : slots.values()) {
             try {
                 prepare(slot);
-            } catch (ModuleException e) {
-                reject(slot, e);
+            } catch (Throwable e) {
+                reject(slot, asModuleException("Could not be checked", e));
             }
         }
         for (Slot slot : slots.values()) {
@@ -181,13 +193,15 @@ public final class ModuleManager {
         }
         List<ModuleStatus> statuses = new ArrayList<ModuleStatus>();
         for (Slot slot : slots.values()) {
-            statuses.add(new ModuleStatus(slot.id, slot.version, slot.state, slot.reason));
+            statuses.add(new ModuleStatus(
+                    slot.id, slot.version.isEmpty() ? null : slot.version, slot.state, slot.reason));
         }
         report = ModuleReport.of(statuses, listError);
     }
 
     /** Stop all modules, the ones started last first. */
-    public void stop() {
+    public synchronized void stop() {
+        stopped = true;
         for (int i = started.size() - 1; i >= 0; i--) {
             Slot slot = started.get(i);
             slot.scope.call("stopping", null, () -> {
@@ -204,24 +218,22 @@ public final class ModuleManager {
      *
      * @return {@code null} if it worked, else what went wrong
      */
-    public String reload(String id) {
+    public synchronized String reload(String id) {
         Slot slot = slots.get(id);
         if (slot == null || !started.contains(slot)) {
             return "Module " + id + " is not running.";
         }
         ModuleConfig previous = slot.context.config();
         try {
-            slot.context.replaceConfig(YamlModuleConfig.load(slot.context.dataFolder(), defaultConfig(slot.loader)));
+            slot.context.replaceConfig(YamlModuleConfig.load(slot.context.dataFolder(), defaultConfig(slot.jar)));
             slot.scope.callOrThrow(() -> {
                 slot.module.reload();
                 return null;
             });
             return null;
-        } catch (VirtualMachineError e) {
-            throw e;
         } catch (Throwable e) {
             slot.context.replaceConfig(previous);
-            platform.write(Level.WARNING, "Could not reload module " + id, e);
+            ModuleScope.write(platform, Level.WARNING, "Could not reload module " + id, e);
             return "Module " + id + " could not be reloaded: " + describe(e);
         }
     }
@@ -231,11 +243,12 @@ public final class ModuleManager {
         if (slot.entry == null) {
             findLocalJar(slot);
         } else {
-            slot.jar = modulesFolder.resolve(slot.entry.file);
-            if (!Files.isRegularFile(slot.jar)) {
+            slot.file = modulesFolder.resolve(slot.entry.file);
+            if (!Files.isRegularFile(slot.file)) {
                 throw new ModuleException(ModuleState.MISSING, slot.entry.file + " is not in the modules folder", null);
             }
-            if (!slot.entry.sha256.equals(sha256(slot.jar))) {
+            slot.jar = ModuleJar.read(slot.file);
+            if (!slot.entry.sha256.equals(slot.jar.sha256())) {
                 throw new ModuleException(ModuleState.HASH_MISMATCH,
                         slot.entry.file + " does not match sha256 in " + ModuleList.FILE_NAME, null);
             }
@@ -264,9 +277,11 @@ public final class ModuleManager {
     private void findLocalJar(Slot slot) throws ModuleException {
         if (Files.isDirectory(modulesFolder)) {
             try (DirectoryStream<Path> jars = Files.newDirectoryStream(modulesFolder, "*.jar")) {
-                for (Path jar : jars) {
+                for (Path file : jars) {
+                    ModuleJar jar;
                     ModuleManifest manifest;
                     try {
+                        jar = ModuleJar.read(file);
                         manifest = ModuleManifest.read(jar);
                     } catch (ModuleException e) {
                         continue; // Not the JAR we look for; other files in the folder are ignored.
@@ -277,11 +292,12 @@ public final class ModuleManager {
                     if (slot.jar != null) {
                         throw new ModuleException("Several JARs in the modules folder contain " + slot.id);
                     }
+                    slot.file = file;
                     slot.jar = jar;
                     slot.manifest = manifest;
                     slot.version = manifest.version;
                 }
-            } catch (IOException e) {
+            } catch (IOException | DirectoryIteratorException e) {
                 throw new ModuleException("The modules folder cannot be read", e);
             }
         }
@@ -328,17 +344,19 @@ public final class ModuleManager {
             slot.loader = new ModuleClassLoader(
                     manifest.id,
                     manifest.replacesPlugin,
-                    slot.jar.toUri().toURL(),
+                    slot.jar.files(),
+                    slot.file.toUri().toURL(),
                     platform.serverClassLoader(),
                     AeroModule.class.getClassLoader(),
                     needed);
+            loaders.add(slot.loader);
             slot.scope = new ModuleScope(slot.loader, manifest.name, platform);
             slot.context = platform.createContext(new ModuleContextBase.Parts(
                     manifest,
                     folder,
                     slot.scope,
                     new ModuleFleet(fleet, slot.loader, slot.scope),
-                    YamlModuleConfig.load(folder, defaultConfig(slot.loader))));
+                    YamlModuleConfig.load(folder, defaultConfig(slot.jar))));
             slot.scope.callOrThrow(() -> {
                 Class<?> main = Class.forName(manifest.mainClass(platform.key()), true, slot.loader);
                 if (!AeroModule.class.isAssignableFrom(main)) {
@@ -348,13 +366,9 @@ public final class ModuleManager {
                 enable(slot.module, slot.context);
                 return null;
             });
-        } catch (VirtualMachineError e) {
-            throw e;
         } catch (Throwable e) {
             release(slot);
-            throw e instanceof ModuleException
-                    ? (ModuleException) e
-                    : new ModuleException("Could not start: " + describe(e), e);
+            throw asModuleException("Could not start", e);
         }
     }
 
@@ -368,11 +382,7 @@ public final class ModuleManager {
             slot.scope.close();
         }
         if (slot.loader != null) {
-            try {
-                slot.loader.close();
-            } catch (IOException e) {
-                platform.write(Level.WARNING, "Could not close the JAR of module " + slot.id, e);
-            }
+            loaders.remove(slot.loader);
         }
     }
 
@@ -380,7 +390,7 @@ public final class ModuleManager {
         slot.state = error.state();
         slot.reason = shorten(error.getMessage());
         boolean skipped = slot.state == ModuleState.SKIPPED;
-        platform.write(skipped ? Level.WARNING : Level.SEVERE,
+        ModuleScope.write(platform, skipped ? Level.WARNING : Level.SEVERE,
                 "Module " + slot.id + (skipped ? " skipped: " : " not loaded: ") + slot.reason, error.getCause());
     }
 
@@ -393,18 +403,42 @@ public final class ModuleManager {
         if (Files.isDirectory(folder)) {
             return folder;
         }
-        Path old = manifest.replacesPlugin == null ? null : platform.pluginDataFolder(manifest.replacesPlugin);
-        if (old == null || !Files.isDirectory(old)) {
+        Path old = manifest.replacesPlugin == null ? null : pluginFolder(manifest.replacesPlugin);
+        if (old == null) {
+            if (manifest.replacesPlugin != null) {
+                platform.write(Level.INFO, "Module " + manifest.id + " starts with new settings, "
+                        + manifest.replacesPlugin + " left no files", null);
+            }
             return Files.createDirectories(folder);
         }
         // Copy under another name first, so that a half finished copy is never taken for the real one.
         Path partial = modulesFolder.resolve("." + manifest.id + ".copying");
         deleteRecursively(partial);
-        copyRecursively(old, partial);
+        copyRecursively(old.toRealPath(), partial);
         Files.move(partial, folder);
         platform.write(Level.INFO, "Copied the files of " + manifest.replacesPlugin
                 + " to " + dataFolder.relativize(folder), null);
         return folder;
+    }
+
+    /** Folder of another plugin, or {@code null}. Velocity names it after the id, in lower case. */
+    private Path pluginFolder(String plugin) throws IOException {
+        Path plugins = dataFolder.toAbsolutePath().getParent();
+        Path found = null;
+        try (DirectoryStream<Path> folders = Files.newDirectoryStream(plugins, Files::isDirectory)) {
+            for (Path candidate : folders) {
+                String name = candidate.getFileName().toString();
+                if (name.equals(plugin)) {
+                    return candidate;
+                }
+                if (name.equalsIgnoreCase(plugin)) {
+                    found = candidate;
+                }
+            }
+        } catch (DirectoryIteratorException e) {
+            throw e.getCause();
+        }
+        return found;
     }
 
     private static void copyRecursively(final Path from, final Path to) throws IOException {
@@ -448,40 +482,8 @@ public final class ModuleManager {
         });
     }
 
-    private static byte[] defaultConfig(ModuleClassLoader loader) throws IOException {
-        URL resource = loader.findResource(YamlModuleConfig.FILE_NAME);
-        if (resource == null) {
-            return null;
-        }
-        try (InputStream in = resource.openStream()) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[4096];
-            int read;
-            while ((read = in.read(buffer)) != -1 && out.size() <= MAX_DEFAULT_CONFIG_BYTES) {
-                out.write(buffer, 0, read);
-            }
-            return out.toByteArray();
-        }
-    }
-
-    private static String sha256(Path file) throws ModuleException {
-        try (InputStream in = Files.newInputStream(file)) {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[16 * 1024];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                digest.update(buffer, 0, read);
-            }
-            StringBuilder hex = new StringBuilder();
-            for (byte b : digest.digest()) {
-                hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
-            }
-            return hex.toString();
-        } catch (IOException e) {
-            throw new ModuleException("The JAR cannot be read", e);
-        } catch (NoSuchAlgorithmException e) {
-            throw new ModuleException("This Java has no SHA-256", e);
-        }
+    private static byte[] defaultConfig(ModuleJar jar) throws ModuleException {
+        return jar.file(YamlModuleConfig.FILE_NAME, MAX_DEFAULT_CONFIG_BYTES);
     }
 
     /** Whether {@code version} is lower than {@code minimum}. Unknown version formats count as lower. */
@@ -500,16 +502,23 @@ public final class ModuleManager {
         return false;
     }
 
+    private static ModuleException asModuleException(String what, Throwable error) {
+        return error instanceof ModuleException
+                ? (ModuleException) error
+                : new ModuleException(what + ": " + describe(error), error);
+    }
+
+    /**
+     * What went wrong, for the panel and for chat. The message of a module's exception stays in the
+     * server log, because it may contain passwords, for example from a database URL.
+     */
     private static String describe(Throwable error) {
-        Throwable cause = error;
-        if (error instanceof InvocationTargetException && error.getCause() != null) {
-            cause = error.getCause();
-        }
-        String message = cause.getMessage();
-        if (cause instanceof ModuleException) {
-            return message;
-        }
-        return cause.getClass().getSimpleName() + (Strings.isBlank(message) ? "" : ": " + message);
+        Throwable cause = error instanceof InvocationTargetException && error.getCause() != null
+                ? error.getCause()
+                : error;
+        return cause instanceof ModuleException
+                ? cause.getMessage()
+                : cause.getClass().getSimpleName() + ", the server log has the details";
     }
 
     /** One line that fits into the status report. */

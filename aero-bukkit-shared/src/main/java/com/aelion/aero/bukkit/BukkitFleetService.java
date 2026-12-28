@@ -15,6 +15,7 @@ import com.aelion.aero.common.control.BackendTransferMessage;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.FleetTransferResolver;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.module.ModuleManager;
 import com.aelion.aero.common.readiness.ReadinessState;
 import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
@@ -154,6 +155,11 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
             }
         }
         return null;
+    }
+
+    /** Lets {@code api.whitelist} allow these modules by id. Only Aero itself may call this. */
+    void trustModules(ModuleManager modules) {
+        whitelistGuard.trustModules(modules);
     }
 
     void start() {

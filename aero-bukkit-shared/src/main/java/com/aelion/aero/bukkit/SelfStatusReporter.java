@@ -428,6 +428,10 @@ public final class SelfStatusReporter {
             if (client == null) {
                 return;
             }
+            ModuleReport modules = moduleReport.get();
+            if (modules.isStarting()) {
+                return; // Aero asks for the next push as soon as the modules are up.
+            }
             SelfStatusRequest req = new SelfStatusRequest(motd, players, max);
             req.setDraining(Boolean.valueOf(draining));
             req.setJoinable(Boolean.valueOf(effectiveJoinable));
@@ -437,7 +441,7 @@ public final class SelfStatusReporter {
             req.setMapName(mapName);
             req.setReadinessState(readinessState);
             req.setReadinessReason(readinessReason);
-            req.setModuleReport(moduleReport.get());
+            req.setModuleReport(modules);
             if (telemetry != null) {
                 req.setTps(telemetry.tpsArray());
                 req.setMspt(telemetry.mspt);
