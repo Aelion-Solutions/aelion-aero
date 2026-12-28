@@ -49,8 +49,10 @@ public final class ModuleManager {
         final String id;
         final ModuleList.Entry entry;
         String version = "";
+        /** Only until the module has started; its class loader keeps what it needs. */
         ModuleJar jar;
         Path file;
+        byte[] defaultConfig;
         volatile ModuleManifest manifest;
         volatile ModuleState state;
         String reason;
@@ -191,6 +193,9 @@ public final class ModuleManager {
         for (Slot slot : slots.values()) {
             startWithNeeds(slot, fleet);
         }
+        for (Slot slot : slots.values()) {
+            slot.jar = null;
+        }
         List<ModuleStatus> statuses = new ArrayList<ModuleStatus>();
         for (Slot slot : slots.values()) {
             statuses.add(new ModuleStatus(
@@ -225,7 +230,7 @@ public final class ModuleManager {
         }
         ModuleConfig previous = slot.context.config();
         try {
-            slot.context.replaceConfig(YamlModuleConfig.load(slot.context.dataFolder(), defaultConfig(slot.jar)));
+            slot.context.replaceConfig(YamlModuleConfig.load(slot.context.dataFolder(), slot.defaultConfig));
             slot.scope.callOrThrow(() -> {
                 slot.module.reload();
                 return null;
@@ -340,6 +345,7 @@ public final class ModuleManager {
     private void start(Slot slot, List<ModuleClassLoader> needed, AeroFleetService fleet) throws ModuleException {
         ModuleManifest manifest = slot.manifest;
         try {
+            slot.defaultConfig = slot.jar.file(YamlModuleConfig.FILE_NAME, MAX_DEFAULT_CONFIG_BYTES);
             Path folder = createDataFolder(manifest);
             slot.loader = new ModuleClassLoader(
                     manifest.id,
@@ -356,7 +362,7 @@ public final class ModuleManager {
                     folder,
                     slot.scope,
                     new ModuleFleet(fleet, slot.loader, slot.scope),
-                    YamlModuleConfig.load(folder, defaultConfig(slot.jar))));
+                    YamlModuleConfig.load(folder, slot.defaultConfig)));
             slot.scope.callOrThrow(() -> {
                 Class<?> main = Class.forName(manifest.mainClass(platform.key()), true, slot.loader);
                 if (!AeroModule.class.isAssignableFrom(main)) {
@@ -480,10 +486,6 @@ public final class ModuleManager {
                 return FileVisitResult.CONTINUE;
             }
         });
-    }
-
-    private static byte[] defaultConfig(ModuleJar jar) throws ModuleException {
-        return jar.file(YamlModuleConfig.FILE_NAME, MAX_DEFAULT_CONFIG_BYTES);
     }
 
     /** Whether {@code version} is lower than {@code minimum}. Unknown version formats count as lower. */
