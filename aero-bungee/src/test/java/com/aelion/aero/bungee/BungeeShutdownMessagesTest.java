@@ -200,11 +200,6 @@ class BungeeShutdownMessagesTest {
             }
 
             @Override
-            public Map<String, ServerInfo> getServersCopy() {
-                return new HashMap<>(servers);
-            }
-
-            @Override
             public ServerInfo getServerInfo(String name) {
                 return servers.get(name);
             }
