@@ -128,6 +128,8 @@ class BungeeSecurityHardeningTest {
                 () -> null,
                 () -> null,
                 () -> null,
+                () -> null,
+                () -> null,
                 new LocalServerState(),
                 null);
 

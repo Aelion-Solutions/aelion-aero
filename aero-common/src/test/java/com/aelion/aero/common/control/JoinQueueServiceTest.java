@@ -242,7 +242,8 @@ class JoinQueueServiceTest {
         AtomicLong clock = new AtomicLong(100_000L);
         FakeBridge bridge = new FakeBridge();
         AeroConfig.JoinQueueConfig cfg = new AeroConfig.JoinQueueConfig(true, 10, 200, 1500L);
-        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L), 5_000L);
+        SlotReservations slots = new SlotReservations(clock::get, 5_000L);
+        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L), slots);
 
         UUID p1 = UUID.randomUUID();
         UUID p2 = UUID.randomUUID();
@@ -273,10 +274,160 @@ class JoinQueueServiceTest {
         assertEquals(1, bridge.transfers.size());
         assertTrue(queue.isQueued(p3));
 
-        // Once reservation TTL expires (or releaseInFlightReservation is called), next flush proceeds
-        queue.releaseInFlightReservation(p2);
+        // Once reservation TTL expires (or the slot is released), next flush proceeds
+        slots.failed(p2, "sky-1");
         assertEquals(1, queue.flushGroup("skywars"));
         assertEquals(p3, bridge.transfers.get(1).playerId);
+    }
+
+    @Test
+    void partyLeavesTheQueueTogetherOnceOneServerFitsEveryone() {
+        PartyFixture f = new PartyFixture();
+        f.servers(new ServerSpec("sky-1", "skywars", "balance", 6, 8, true),
+                new ServerSpec("sky-2", "skywars", "balance", 6, 8, true));
+
+        assertTrue(f.queue.enqueueTogether(f.party, "skywars").isQueued());
+        assertTrue(f.bridge.transfers.isEmpty(), "4 free slots on two servers do not fit a party of 3");
+
+        f.servers(new ServerSpec("sky-1", "skywars", "balance", 6, 8, true),
+                new ServerSpec("sky-2", "skywars", "balance", 5, 8, true));
+        f.queue.tick();
+
+        assertEquals(3, f.bridge.transfers.size());
+        for (TransferRecord t : f.bridge.transfers) {
+            assertEquals("sky-2", t.server);
+        }
+        assertEquals(0, f.queue.totalQueued());
+    }
+
+    @Test
+    void soloPlayersPassAWaitingPartyOnlyForALimitedTime() {
+        PartyFixture f = new PartyFixture();
+        f.servers(new ServerSpec("sky-1", "skywars", "balance", 6, 8, true));
+        f.queue.enqueueTogether(f.party, "skywars");
+
+        assertEquals(JoinQueueService.EnqueueStatus.TRANSFERRED_IMMEDIATELY,
+                f.queue.enqueue(f.solo(), "skywars").status());
+        assertFalse(f.queue.holdsSlotsForParty("skywars"));
+
+        f.clock.addAndGet(15_000L);
+        assertTrue(f.queue.holdsSlotsForParty("skywars"));
+        assertTrue(f.queue.enqueue(f.solo(), "skywars").isQueued(), "the free slot is held for the party");
+    }
+
+    @Test
+    void waitWithoutAnyFreeSlotDoesNotUseUpThePassingTime() {
+        PartyFixture f = new PartyFixture();
+        f.queue.enqueueTogether(f.party, "skywars");
+        f.clock.addAndGet(20_000L);
+        f.servers(new ServerSpec("sky-1", "skywars", "balance", 6, 8, true));
+
+        assertEquals(JoinQueueService.EnqueueStatus.TRANSFERRED_IMMEDIATELY,
+                f.queue.enqueue(f.solo(), "skywars").status());
+    }
+
+    @Test
+    void partyShrinksWhenAMemberLeavesAndEndsWhenTheLeaderDoes() {
+        PartyFixture f = new PartyFixture();
+        f.queue.enqueueTogether(f.party, "skywars");
+        UUID leader = f.party.get(0);
+        UUID member = f.party.get(1);
+        UUID last = f.party.get(2);
+
+        f.queue.removePlayer(member, JoinQueueService.RemovalReason.DISCONNECT);
+        assertEquals(2, f.queue.totalQueued());
+        assertTrue(f.queue.isQueued(leader));
+
+        f.queue.removePlayer(leader, JoinQueueService.RemovalReason.LEAVE_COMMAND);
+        assertEquals(0, f.queue.totalQueued());
+        assertEquals(0, f.queue.activeGroupCount());
+        assertTrue(f.bridge.chats.get(last).get(0).contains("Removed from queue"));
+        assertNull(f.bridge.chats.get(leader));
+    }
+
+    @Test
+    void partyBiggerThanEveryServerIsToldInsteadOfWaiting() {
+        PartyFixture f = new PartyFixture();
+        f.queue.enqueueTogether(f.party, "skywars");
+        f.bridge.largestServer = 2;
+        f.servers(new ServerSpec("duo-1", "skywars", "balance", 0, 2, true));
+
+        f.queue.tick();
+
+        assertEquals(0, f.queue.totalQueued());
+        assertTrue(f.bridge.chats.get(f.party.get(2)).get(0).contains("too big"));
+    }
+
+    @Test
+    void partyMembersCountAgainstTheQueueLimits() {
+        PartyFixture f = new PartyFixture();
+        f.config = new AeroConfig.JoinQueueConfig(true, 45, 2, 1500L);
+
+        assertEquals(JoinQueueService.EnqueueStatus.QUEUE_FULL,
+                f.queue.enqueueTogether(f.party, "skywars").status());
+        assertEquals(0, f.queue.totalQueued());
+    }
+
+    @Test
+    void waitingForAnotherServerDoesNotBlockTheOwnOne() {
+        PartyFixture f = new PartyFixture();
+        for (UUID player : f.party) {
+            f.bridge.locations.put(player, "sky-1");
+        }
+        f.servers(new ServerSpec("sky-1", "skywars", "balance", 3, 8, true));
+        f.queue.enqueueTogether(f.party, "skywars");
+        f.clock.addAndGet(20_000L);
+        f.queue.tick();
+
+        assertEquals(3, f.queue.totalQueued());
+        assertFalse(f.queue.holdsSlotsForParty("skywars"));
+        assertEquals(JoinQueueService.EnqueueStatus.TRANSFERRED_IMMEDIATELY,
+                f.queue.enqueue(f.solo(), "skywars").status());
+    }
+
+    @Test
+    void singlePlayerOnTheOnlyServerKeepsWaitingForAnother() {
+        PartyFixture f = new PartyFixture();
+        UUID solo = f.solo();
+        f.bridge.locations.put(solo, "sky-1");
+        f.servers(new ServerSpec("sky-1", "skywars", "balance", 1, 8, true));
+
+        assertTrue(f.queue.enqueue(solo, "skywars").isQueued());
+        assertTrue(f.queue.isQueued(solo));
+    }
+
+    @Test
+    void membersAreToldWhenTheLeaderQueuesElsewhereWithoutThem() {
+        PartyFixture f = new PartyFixture();
+        f.queue.enqueueTogether(f.party, "skywars");
+
+        f.queue.enqueue(f.party.get(0), "bedwars");
+
+        assertEquals(1, f.queue.totalQueued());
+        assertTrue(f.bridge.chats.get(f.party.get(1)).get(0).contains("Removed from queue for §fskywars"));
+    }
+
+    private static final class PartyFixture {
+        final AtomicLong clock = new AtomicLong(1_000_000L);
+        final FakeBridge bridge = new FakeBridge();
+        final List<UUID> party = Arrays.asList(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        AeroConfig.JoinQueueConfig config = new AeroConfig.JoinQueueConfig(true, 45, 200, 1500L);
+        final JoinQueueService queue =
+                new JoinQueueService(() -> config, bridge, clock::get, new Random(1L));
+
+        PartyFixture() {
+            bridge.online.addAll(party);
+        }
+
+        UUID solo() {
+            UUID id = UUID.randomUUID();
+            bridge.online.add(id);
+            return id;
+        }
+
+        void servers(ServerSpec... specs) {
+            bridge.serversByGroup.put("skywars", Arrays.asList(specs));
+        }
     }
 
     private static final class ServerSpec {
@@ -315,6 +466,18 @@ class JoinQueueServiceTest {
         final List<TransferRecord> transfers = new ArrayList<TransferRecord>();
         final Map<UUID, List<String>> actionBars = new HashMap<UUID, List<String>>();
         final Map<UUID, List<String>> chats = new HashMap<UUID, List<String>>();
+        final Map<UUID, String> locations = new HashMap<UUID, String>();
+        int largestServer;
+
+        @Override
+        public String currentServer(UUID playerId) {
+            return locations.get(playerId);
+        }
+
+        @Override
+        public int largestServerInGroup(String groupKey) {
+            return largestServer;
+        }
 
         @Override
         public String resolveCanonicalGroupKey(String groupKey) {

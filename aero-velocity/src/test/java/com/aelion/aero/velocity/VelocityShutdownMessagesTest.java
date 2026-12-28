@@ -13,6 +13,7 @@ import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ProxyBackendRole;
+import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.proxy.Player;
@@ -49,7 +50,7 @@ class VelocityShutdownMessagesTest {
         registry.apply(new BackendRegistry(Collections.singletonList(lobbyEntry)));
 
         BackendPlayerRouter router = new BackendPlayerRouter(
-                registry, null, null, AeroConfig::empty, LoggerFactory.getLogger("test"));
+                registry, null, null, new SlotReservations(), AeroConfig::empty, LoggerFactory.getLogger("test"));
 
         Player player = stubPlayer(UUID.randomUUID(), "Alex", null);
         KickedFromServerEvent event = new KickedFromServerEvent(
@@ -77,7 +78,7 @@ class VelocityShutdownMessagesTest {
         BackendRegistryService registry = new BackendRegistryService(proxy, LoggerFactory.getLogger("test"));
 
         BackendPlayerRouter router = new BackendPlayerRouter(
-                registry, null, null, AeroConfig::empty, LoggerFactory.getLogger("test"));
+                registry, null, null, new SlotReservations(), AeroConfig::empty, LoggerFactory.getLogger("test"));
 
         Player player = stubPlayer(UUID.randomUUID(), "Alex", null);
 
@@ -180,6 +181,8 @@ class VelocityShutdownMessagesTest {
                 stubProxy(Collections.emptyMap(), Collections.emptyList()),
                 LoggerFactory.getLogger("test"),
                 () -> enforceCfg,
+                () -> null,
+                () -> null,
                 () -> null,
                 () -> null,
                 () -> null,

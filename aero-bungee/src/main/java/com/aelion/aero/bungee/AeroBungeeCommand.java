@@ -166,10 +166,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
                     : fleet.cache().listGroups();
             // Fast path: resolve by cached registry group metadata without hitting Panel HTTP.
             if (Strings.isNotBlank(groupKey) && registry != null) {
-                java.util.Optional<ServerInfo> cachedGroupTarget = registry.resolveJoinableGroupTarget(
-                        groupKey, Collections.emptySet(), Collections.emptyMap(), fleetGroups);
-                if (cachedGroupTarget.isPresent()) {
-                    player.connect(cachedGroupTarget.get());
+                if (plugin.transfers().connectToGroup(player, groupKey, fleetGroups)) {
                     return true;
                 }
             }
@@ -198,10 +195,13 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
                     fleetGroups,
                     registryNames,
                     plugin.panelClient());
-            if (resolved.isOk()) {
+            // The panel snapshot does not know about held slots, so a full group goes to the queue.
+            boolean groupFull = Strings.isBlank(serverKey) && Strings.isNotBlank(groupKey)
+                    && registry != null && registry.servesGroup(groupKey, fleetGroups);
+            if (resolved.isOk() && !groupFull) {
                 ServerInfo target = plugin.getProxy().getServerInfo(resolved.proxyServerName());
                 if (target != null) {
-                    player.connect(target);
+                    plugin.transfers().connect(player, target);
                     return true;
                 }
             }
@@ -280,7 +280,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
             }
 
             BackendRegistryService registry = plugin.registryService();
-            int backendCount = plugin.getProxy().getServersCopy().size();
+            int backendCount = BackendRegistryService.copyServers(plugin.getProxy()).size();
             int groupCount = liveGroupNames().size();
 
             Runtime rt = Runtime.getRuntime();
@@ -308,7 +308,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
         @Override
         public List<String> liveServerNames() {
             Set<String> names = new LinkedHashSet<>();
-            for (ServerInfo info : plugin.getProxy().getServersCopy().values()) {
+            for (ServerInfo info : BackendRegistryService.copyServers(plugin.getProxy()).values()) {
                 if (info != null && Strings.isNotBlank(info.getName())) {
                     names.add(info.getName().trim());
                 }
@@ -390,7 +390,7 @@ final class AeroBungeeCommand extends Command implements TabExecutor {
                     dest = plugin.getProxy().getServerInfo(BackendRegistryService.sanitizeName(a.targetServer()));
                 }
                 if (player != null && dest != null) {
-                    player.connect(dest);
+                    plugin.transfers().connect(player, dest);
                     transferred++;
                 } else {
                     failed++;

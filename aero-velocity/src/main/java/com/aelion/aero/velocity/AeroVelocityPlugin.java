@@ -9,9 +9,12 @@ import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.AeroConfigLoader;
+import com.aelion.aero.common.control.BackendTransferHandler;
 import com.aelion.aero.common.control.ConnectionTactics;
+import com.aelion.aero.common.control.GroupTransfers;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
+import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.util.Strings;
@@ -32,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -65,6 +69,8 @@ public final class AeroVelocityPlugin {
     private volatile PlayerSessionTracker sessionTracker;
     private volatile VelocityBroadcastDispatcher broadcastDispatcher;
     private volatile JoinQueueService joinQueueService;
+    private volatile PlayerTransfers transfers;
+    private volatile GroupTransfers groupTransfers;
     private ScheduledTask joinQueueTickTask;
     private BackendRegistryService registryService;
     private ControlHttpServer controlHttpServer;
@@ -92,10 +98,18 @@ public final class AeroVelocityPlugin {
             sessionTracker.ensureConnected(player.getUniqueId());
         }
         broadcastDispatcher = new VelocityBroadcastDispatcher(proxy);
-        registryService = new BackendRegistryService(proxy, logger);
+        SlotReservations reservations = new SlotReservations();
+        registryService = new BackendRegistryService(proxy, logger, reservations);
+        transfers = new PlayerTransfers(registryService, reservations, () -> joinQueueService);
+        VelocityTransferBridge bridge = new VelocityTransferBridge();
         joinQueueService = new JoinQueueService(
                 () -> aeroConfig.joinQueue(),
-                new VelocityJoinQueueBridge());
+                bridge,
+                reservations);
+        groupTransfers = new GroupTransfers(bridge, reservations, joinQueueService);
+        proxy.getChannelRegistrar().register(BackendTransferListener.CHANNEL);
+        proxy.getEventManager().register(this, new BackendTransferListener(
+                new BackendTransferHandler(() -> groupTransfers, bridge)));
         registryService.setOnAppliedListener(() -> {
             JoinQueueService q = joinQueueService;
             if (q != null) {
@@ -109,6 +123,8 @@ public final class AeroVelocityPlugin {
                 () -> panelHttp,
                 () -> registryService,
                 () -> joinQueueService,
+                () -> transfers,
+                () -> groupTransfers,
                 localState,
                 aeroIo);
         notifyService = new FleetNotifyService(this::aeroConfig, this::deliverNotify);
@@ -131,7 +147,8 @@ public final class AeroVelocityPlugin {
         }).delay(500L, TimeUnit.MILLISECONDS).repeat(500L, TimeUnit.MILLISECONDS).schedule();
         proxy.getEventManager().register(
                 this,
-                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, this::aeroConfig, logger));
+                new BackendPlayerRouter(
+                        registryService, sessionTracker, joinQueueService, reservations, this::aeroConfig, logger));
         AeroVelocityCommand.register(this);
         logger.info("{} enabled on {}", AeroConstants.NAME, proxy.getVersion().getName());
     }
@@ -232,7 +249,11 @@ public final class AeroVelocityPlugin {
         return joinQueueService;
     }
 
-    private final class VelocityJoinQueueBridge implements JoinQueueService.Bridge {
+    PlayerTransfers transfers() {
+        return transfers;
+    }
+
+    private final class VelocityTransferBridge implements GroupTransfers.Bridge {
         private final LegacyComponentSerializer legacy = LegacyComponentSerializer.legacySection();
 
         @Override
@@ -246,14 +267,11 @@ public final class AeroVelocityPlugin {
             if (player.isEmpty()) {
                 return false;
             }
-            Optional<RegisteredServer> target = proxy.getServer(serverName);
-            if (target.isEmpty()) {
-                target = proxy.getServer(BackendRegistryService.sanitizeName(serverName));
-            }
+            Optional<RegisteredServer> target = serverByName(serverName);
             if (target.isEmpty()) {
                 return false;
             }
-            player.get().createConnectionRequest(target.get()).fireAndForget();
+            transfers.send(player.get(), target.get());
             return true;
         }
 
@@ -277,11 +295,47 @@ public final class AeroVelocityPlugin {
             if (reg == null) {
                 return Collections.emptyList();
             }
+            return reg.joinableCandidatesForGroup(groupKey, virtualAdded, fleetGroups());
+        }
+
+        @Override
+        public CompletableFuture<Boolean> connect(UUID playerId, String serverName) {
+            Optional<Player> player = proxy.getPlayer(playerId);
+            Optional<RegisteredServer> target = serverByName(serverName);
+            if (player.isEmpty() || target.isEmpty()) {
+                return CompletableFuture.completedFuture(false);
+            }
+            return player.get().createConnectionRequest(target.get()).connectWithIndication();
+        }
+
+        private Optional<RegisteredServer> serverByName(String serverName) {
+            return proxy.getServer(serverName)
+                    .or(() -> proxy.getServer(BackendRegistryService.sanitizeName(serverName)));
+        }
+
+        @Override
+        public String currentServer(UUID playerId) {
+            return proxy.getPlayer(playerId)
+                    .flatMap(Player::getCurrentServer)
+                    .map(connection -> connection.getServerInfo().getName())
+                    .orElse(null);
+        }
+
+        @Override
+        public ConnectionTactics.Candidate findServer(String serverName, Map<String, Integer> heldSlots) {
+            BackendRegistryService reg = registryService;
+            return reg == null ? null : reg.findCandidate(serverName, heldSlots, fleetGroups());
+        }
+
+        @Override
+        public int largestServerInGroup(String groupKey) {
+            BackendRegistryService reg = registryService;
+            return reg == null ? 0 : reg.largestServerInGroup(groupKey, fleetGroups());
+        }
+
+        private List<FleetGroupSnapshot> fleetGroups() {
             VelocityFleetService fleet = fleetService;
-            List<FleetGroupSnapshot> groups = fleet == null
-                    ? Collections.emptyList()
-                    : fleet.cache().listGroups();
-            return reg.joinableCandidatesForGroup(groupKey, virtualAdded, groups);
+            return fleet == null ? Collections.emptyList() : fleet.cache().listGroups();
         }
 
         @Override
