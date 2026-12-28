@@ -271,6 +271,14 @@ final class BungeeFleetService implements AeroFleetService {
     }
 
     @Override
+    public boolean leaveJoinQueue(UUID playerId) {
+        whitelistGuard.checkAccess("leaveJoinQueue", false);
+        JoinQueueService queue = joinQueueSupplier == null ? null : joinQueueSupplier.get();
+        return queue != null
+                && queue.removePlayer(playerId, JoinQueueService.RemovalReason.LEAVE_COMMAND) != null;
+    }
+
+    @Override
     public ServerRole serverRole(String proxyServerName) {
         whitelistGuard.checkAccess("serverRole", true);
         return registrySupplier.get().roleOf(proxyServerName);

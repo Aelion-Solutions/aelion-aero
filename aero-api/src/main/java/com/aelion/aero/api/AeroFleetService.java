@@ -169,6 +169,17 @@ public interface AeroFleetService {
     }
 
     /**
+     * Take a player out of the join queue. If they lead players who were queued together, all of them
+     * leave; otherwise the others keep their place. Only proxies have a queue.
+     *
+     * @param playerId player to remove
+     * @return {@code true} if the player was queued
+     */
+    default boolean leaveJoinQueue(UUID playerId) {
+        return false;
+    }
+
+    /**
      * What the panel uses a server for. Only proxies know this; backends return {@code UNKNOWN}.
      * A server that is not running is reported as {@code BACKEND}, whatever it is used for.
      *

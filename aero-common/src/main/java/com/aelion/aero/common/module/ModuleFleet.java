@@ -159,6 +159,11 @@ final class ModuleFleet implements AeroFleetService {
     }
 
     @Override
+    public boolean leaveJoinQueue(UUID playerId) {
+        return as(() -> fleet.leaveJoinQueue(playerId));
+    }
+
+    @Override
     public ServerRole serverRole(String proxyServerName) {
         return as(() -> fleet.serverRole(proxyServerName));
     }

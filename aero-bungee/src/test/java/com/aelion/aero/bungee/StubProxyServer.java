@@ -5,7 +5,6 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -36,11 +35,6 @@ public class StubProxyServer extends ProxyServer {
     @Override
     public Map<String, ServerInfo> getServers() {
         return servers;
-    }
-
-    @Override
-    public Map<String, ServerInfo> getServersCopy() {
-        return new HashMap<>(servers);
     }
 
     @Override

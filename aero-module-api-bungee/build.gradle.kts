@@ -11,7 +11,9 @@ java {
 
 dependencies {
     api(project(":aero-module-api"))
-    compileOnly("io.github.waterfallmc:waterfall-api:1.21-R0.3-SNAPSHOT")
+    compileOnly("net.md-5:bungeecord-api:1.21-R0.3") {
+        exclude(group = "com.mojang")
+    }
 }
 
 tasks.withType<JavaCompile>().configureEach {
