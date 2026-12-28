@@ -320,7 +320,10 @@ public final class SelfStatusReporter {
             final boolean readinessBlocking = readiness.state().isBlocking();
             final String readinessState = readiness.state().name();
             final String readinessReason = Strings.isBlank(readiness.reason()) ? null : readiness.reason();
-            final Boolean localJoinable = readinessBlocking ? Boolean.FALSE : localState.localJoinable();
+            final Boolean pluginLocalJoinable = localState.localJoinable();
+            final Boolean localJoinable = (readinessBlocking || draining)
+                    ? Boolean.FALSE
+                    : (pluginLocalJoinable != null ? pluginLocalJoinable : Boolean.TRUE);
             final boolean effectiveJoinable = !readinessBlocking
                     && localState.effectiveJoinable(draining, players, max);
             final String customState = localState.customState();
