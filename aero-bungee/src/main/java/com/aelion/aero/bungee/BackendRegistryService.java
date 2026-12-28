@@ -450,7 +450,15 @@ final class BackendRegistryService {
     }
 
     private Map<String, ServerInfo> snapshotServers() {
-        return proxy.getServersCopy();
+        return copyServers(proxy);
+    }
+
+    /** BungeeCord returns its live map, which this class changes under the same lock. */
+    static Map<String, ServerInfo> copyServers(ProxyServer proxy) {
+        Map<String, ServerInfo> servers = proxy.getServers();
+        synchronized (servers) {
+            return new HashMap<>(servers);
+        }
     }
 
     private static ServerInfo findInSnapshot(Map<String, ServerInfo> snapshot, String sanitizedName) {
