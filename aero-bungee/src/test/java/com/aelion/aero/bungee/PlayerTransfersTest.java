@@ -61,6 +61,15 @@ class PlayerTransfersTest {
     }
 
     @Test
+    void kickFreesTheSlotOfAnEvacuatedPlayer() {
+        reservations.reserve(playerId, "sky-1");
+
+        transfers.onKicked(playerId, "sky-1");
+
+        assertTrue(reservations.counts().isEmpty());
+    }
+
+    @Test
     void rejectedDoubleClickDoesNotFreeTheSlotInUse() {
         transfers.connect(player, sky);
         transfers.connect(player, sky);

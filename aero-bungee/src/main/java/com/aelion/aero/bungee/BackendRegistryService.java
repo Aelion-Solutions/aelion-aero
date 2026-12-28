@@ -166,13 +166,15 @@ final class BackendRegistryService {
 
     /**
      * The panel only pushes the registry when a server changes state, so a server that was full back
-     * then stays marked as not joinable. The polled fleet snapshot knows when it has room again.
+     * then stays marked as not joinable. The polled fleet snapshot knows when it has room again. A
+     * server that was closed for any other reason stays closed until the next push.
      */
-    private static ConnectionTactics.Candidate withPanelState(
+    private ConnectionTactics.Candidate withPanelState(
             ConnectionTactics.Candidate candidate,
             FleetServerSnapshot panel
     ) {
-        if (panel == null || !panel.joinable() || (candidate.hasJoinable() && candidate.joinable())) {
+        if (panel == null || !panel.joinable() || (candidate.hasJoinable() && candidate.joinable())
+                || !wasFullWhenPushed(candidate.name())) {
             return candidate;
         }
         int maxPlayers = panel.maxPlayers() > 0 ? panel.maxPlayers() : Integer.MAX_VALUE;
@@ -185,6 +187,15 @@ final class BackendRegistryService {
                 candidate.currentPlayers() < maxPlayers,
                 true,
                 candidate.role());
+    }
+
+    private boolean wasFullWhenPushed(String serverName) {
+        for (BackendEntry entry : lastApplied.get().validBackends()) {
+            if (sanitizeName(entry.getName()).equals(sanitizeName(serverName))) {
+                return entry.getMaxPlayers() > 0 && entry.getCurrentPlayers() >= entry.getMaxPlayers();
+            }
+        }
+        return false;
     }
 
     /**
