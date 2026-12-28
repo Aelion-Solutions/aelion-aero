@@ -3,6 +3,7 @@ package com.aelion.aero.bukkit;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.ReadinessGateConfig;
 import com.aelion.aero.common.control.ShutdownMessageFormatter;
+import com.aelion.aero.common.module.ModuleManager;
 import com.aelion.aero.common.readiness.ReadinessGate;
 import com.aelion.aero.common.readiness.ReadinessSnapshot;
 import com.aelion.aero.common.readiness.ReadinessState;
@@ -105,14 +106,15 @@ final class BukkitReadinessGate implements Listener {
             JavaPlugin plugin,
             AtomicReference<AeroConfig> configRef,
             Runnable onStatusPush,
-            Supplier<BukkitShutdownMessageHandler> shutdownMessageHandlerSupplier
+            Supplier<BukkitShutdownMessageHandler> shutdownMessageHandlerSupplier,
+            ModuleManager modules
     ) {
         this(
                 plugin,
                 plugin == null ? Logger.getLogger(BukkitReadinessGate.class.getName()) : plugin.getLogger(),
-                resolveConfig(configRef),
+                resolveConfig(configRef).withRequiredModules(modules.required()),
                 System::currentTimeMillis,
-                null,
+                name -> modules.provides(name) || isBukkitPluginEnabled(plugin, name),
                 onStatusPush,
                 shutdownMessageHandlerSupplier,
                 null);
@@ -133,7 +135,9 @@ final class BukkitReadinessGate implements Listener {
     ) {
         this.plugin = plugin;
         this.logger = logger == null ? Logger.getLogger(BukkitReadinessGate.class.getName()) : logger;
-        this.pluginEnabledChecker = pluginEnabledChecker != null ? pluginEnabledChecker : this::checkBukkitPluginEnabled;
+        this.pluginEnabledChecker = pluginEnabledChecker != null
+                ? pluginEnabledChecker
+                : name -> isBukkitPluginEnabled(plugin, name);
         this.onStatusPush = onStatusPush;
         this.shutdownMessageHandlerSupplier = shutdownMessageHandlerSupplier;
         this.shutdownAction = shutdownAction != null ? shutdownAction : this::executeShutdownOnFailure;
@@ -287,7 +291,7 @@ final class BukkitReadinessGate implements Listener {
         }
     }
 
-    private boolean checkBukkitPluginEnabled(String requiredName) {
+    private static boolean isBukkitPluginEnabled(JavaPlugin plugin, String requiredName) {
         if (plugin == null || plugin.getServer() == null || plugin.getServer().getPluginManager() == null) {
             return false;
         }

@@ -22,6 +22,8 @@ rootProject.name = "aelion-aero"
 
 include("aero-api")
 include("aero-module-api")
+include("aero-module-api-bukkit")
+include("aero-module-api-velocity")
 include("aero-common")
 include("aero-bukkit-shared")
 include("aero-bukkit-1_8")

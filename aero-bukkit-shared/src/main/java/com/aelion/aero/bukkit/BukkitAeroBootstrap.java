@@ -3,6 +3,7 @@ package com.aelion.aero.bukkit;
 import com.aelion.aero.api.AeroFleetService;
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
+import com.aelion.aero.bukkit.module.BukkitModulePlatform;
 import com.aelion.aero.common.AeroConstants;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.api.PanelClient;
@@ -22,6 +23,8 @@ import com.aelion.aero.common.control.ControlPlayerEntry;
 import com.aelion.aero.common.control.ProxyBackendRole;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.module.ModuleManager;
+import com.aelion.aero.common.module.ModuleReport;
 import com.aelion.aero.common.readiness.ReadinessSnapshot;
 import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
@@ -65,6 +68,7 @@ public final class BukkitAeroBootstrap {
     private volatile BukkitBroadcastDispatcher broadcastDispatcher;
     private volatile BukkitShutdownMessageHandler shutdownMessageHandler;
     private volatile BukkitReadinessGate readinessGate;
+    private volatile ModuleManager modules;
     private final ConnectionTactics.RoundRobinState sendRoundRobin = new ConnectionTactics.RoundRobinState();
 
     public BukkitAeroBootstrap(JavaPlugin plugin) {
@@ -141,12 +145,36 @@ public final class BukkitAeroBootstrap {
             plugin.getServer().shutdown();
             return false;
         }
+        startModules();
         plugin.getLogger().info(AeroConstants.NAME + " enabled (fleet bridge registered)");
         return true;
     }
 
+    private void startModules() {
+        modules.start(fleetService.publicFacade());
+        if (modules.report().active()) {
+            selfStatusReporter.triggerNow();
+        }
+    }
+
+    public ModuleReport moduleReport() {
+        ModuleManager manager = modules;
+        return manager == null ? ModuleReport.off() : manager.report();
+    }
+
+    public AeroCommandService.ActionResult reloadModule(String id) {
+        ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.reloadModule");
+        ModuleManager manager = modules;
+        String problem = manager == null ? "Modules are not running." : manager.reload(id);
+        return problem == null
+                ? AeroCommandService.ActionResult.ok("Module " + id + " reloaded.")
+                : AeroCommandService.ActionResult.error(problem);
+    }
+
     private void startFleet() {
         ensureRuntime();
+        modules = new ModuleManager(
+                plugin.getDataFolder().toPath(), config().localModules(), new BukkitModulePlatform(plugin));
         // Activate readiness gate fail-closed from tick 0 before registering services or accepting logins.
         readinessGate = new BukkitReadinessGate(
                 plugin,
@@ -157,7 +185,8 @@ public final class BukkitAeroBootstrap {
                         reporter.triggerNow();
                     }
                 },
-                () -> shutdownMessageHandler);
+                () -> shutdownMessageHandler,
+                modules);
         readinessGate.start();
 
         if (roster == null) {
@@ -209,6 +238,7 @@ public final class BukkitAeroBootstrap {
                 () -> panelHttp,
                 aeroIo,
                 plugin.getLogger());
+        selfStatusReporter.setModuleReport(this::moduleReport);
         selfStatusReporter.start();
         if (readinessGate.isEnabled()) {
             selfStatusReporter.triggerNow();
@@ -233,6 +263,10 @@ public final class BukkitAeroBootstrap {
         ApiWhitelistGuard.requireInternalAeroCaller("BukkitAeroBootstrap.disable");
         disabled = true;
         ready.set(false);
+        if (modules != null) {
+            modules.stop();
+            modules = null;
+        }
         if (readinessGate != null) {
             readinessGate.stop();
             readinessGate = null;

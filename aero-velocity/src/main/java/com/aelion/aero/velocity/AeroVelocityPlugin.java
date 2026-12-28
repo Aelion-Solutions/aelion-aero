@@ -7,6 +7,7 @@ import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.AeroVersion;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
+import com.aelion.aero.common.command.AeroCommandService;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.AeroConfigLoader;
 import com.aelion.aero.common.control.ConnectionTactics;
@@ -16,7 +17,11 @@ import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
+import com.aelion.aero.common.module.ModuleManager;
+import com.aelion.aero.common.module.ModuleReport;
+import com.aelion.aero.common.module.ProxyModuleReporter;
 import com.aelion.aero.common.util.Strings;
+import com.aelion.aero.velocity.module.VelocityModulePlatform;
 import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
@@ -70,6 +75,8 @@ public final class AeroVelocityPlugin {
     private volatile JoinQueueService joinQueueService;
     private volatile PlayerTransfers transfers;
     private volatile GroupTransfers groupTransfers;
+    private volatile ModuleManager modules;
+    private ProxyModuleReporter moduleReporter;
     private ScheduledTask joinQueueTickTask;
     private BackendRegistryService registryService;
     private ControlHttpServer controlHttpServer;
@@ -146,6 +153,13 @@ public final class AeroVelocityPlugin {
                 new BackendPlayerRouter(
                         registryService, sessionTracker, joinQueueService, reservations, this::aeroConfig, logger));
         AeroVelocityCommand.register(this);
+        modules = new ModuleManager(
+                dataDirectory,
+                aeroConfig.localModules(),
+                new VelocityModulePlatform(this, proxy, logger, dataDirectory, reservations));
+        modules.start(fleetService);
+        moduleReporter = new ProxyModuleReporter(this::moduleReport, this::panelClient);
+        moduleReporter.start(aeroIo);
         logger.info("{} enabled on {}", AeroConstants.NAME, proxy.getVersion().getName());
     }
 
@@ -153,6 +167,14 @@ public final class AeroVelocityPlugin {
     public void onProxyShutdown(ProxyShutdownEvent event) {
         closed = true;
         VelocityShutdownMessages.disconnectAllForShutdown(proxy, aeroConfig);
+        if (moduleReporter != null) {
+            moduleReporter.stop();
+            moduleReporter = null;
+        }
+        if (modules != null) {
+            modules.stop();
+            modules = null;
+        }
         if (joinQueueTickTask != null) {
             joinQueueTickTask.cancel();
             joinQueueTickTask = null;
@@ -217,6 +239,19 @@ public final class AeroVelocityPlugin {
 
     ControlHttpServer controlHttpServer() {
         return controlHttpServer;
+    }
+
+    ModuleReport moduleReport() {
+        ModuleManager manager = modules;
+        return manager == null ? ModuleReport.off() : manager.report();
+    }
+
+    AeroCommandService.ActionResult reloadModule(String id) {
+        ModuleManager manager = modules;
+        String problem = manager == null ? "Modules are not running." : manager.reload(id);
+        return problem == null
+                ? AeroCommandService.ActionResult.ok("Module " + id + " reloaded.")
+                : AeroCommandService.ActionResult.error(problem);
     }
 
     PanelClient panelClient() {
