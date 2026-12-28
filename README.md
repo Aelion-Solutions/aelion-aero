@@ -15,6 +15,8 @@ Velocity, Paper/Spigot, and legacy BungeeCord/Waterfall plugins that bridge Mine
 | Module | Artifact | Platform / Runtime |
 | --- | --- | --- |
 | `aero-api` | `com.aelion.aero:aero-api` (Maven) | Platform-neutral fleet bridge API (Java 8 bytecode) |
+| `aero-module-api` | `com.aelion.aero:aero-module-api` (Maven) | API for [Aero modules](#aero-modules), the same on every platform |
+| `aero-module-api-bukkit`, `-velocity`, `-bungee` | `com.aelion.aero:aero-module-api-<platform>` (Maven) | Additions to the module API for one platform |
 | `aero-common` | (shared library) | Config, control DTOs, Panel HTTP client, shared commands |
 | `aero-bukkit-shared` | (shared library) | Shared Bukkit/Paper fleet bridge, events, `/aes` command |
 | `aero-bukkit-1_8` | `aero-bukkit-1_8-<version>.jar` | Spigot / Paper **1.8 – 1.12.2** |
@@ -112,6 +114,67 @@ Restrict which plugins can invoke `AeroFleetService` via `api.whitelist` in `con
 - `allowed-plugins` and/or `allowed-packages`
 - `allow-read-without-whitelist: true` permits unvetted plugins to read snapshots while keeping transfer/kick/refresh/state mutations restricted.
 
+## Aero Modules
+
+A module is a JAR that Aero loads itself, without a plugin of its own. Aelion Cloud puts the modules of a server into Aero's plugin folder, together with a list that has a checksum for each JAR. Without that list, Aero loads nothing and works as before.
+
+```
+plugins/AelionAero/          (plugins/aelionaero/ on Velocity)
+├── modules.json             list written by Aelion Cloud
+└── modules/
+    ├── party-1.0.0.jar      the module
+    └── party/config.yml     its settings, created on the first start
+```
+
+- Modules load when the server starts. To add, update or remove one, restart the server.
+- An error in a module is logged and does not stop Aero or other modules.
+- If a **required** module does not load on Bukkit or Paper, the readiness gate treats it like a missing required plugin, even if the gate is off in `config.yml`. A proxy keeps running and reports the failure to the panel.
+- In `api.whitelist`, a module is called `module:<id>`.
+
+### Writing a Module
+
+Compile against `aero-module-api-bukkit`, `-velocity` or `-bungee` and the API of that server. Anything registered through the context is removed again when the module stops:
+
+```java
+public final class HelloModule implements AeroModule<VelocityModuleContext> {
+    @Override
+    public void enable(VelocityModuleContext context) {
+        String greeting = context.config().string("greeting", "Hello");
+        context.registerCommand(ModuleCommand.named("hello")
+                .permission("hello.use")
+                .handler((sender, args) -> sender.send(greeting + " " + sender.name())));
+    }
+}
+```
+
+`aero-module.json` in the root of the JAR describes the module:
+
+```json
+{
+  "id": "hello",
+  "version": "1.0.0",
+  "moduleApi": 1,
+  "main": { "velocity": "com.example.hello.HelloModule" }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `main` | Start class for `bukkit`, `velocity` and `bungee`. A module does not run on a platform that is not listed |
+| `minAero` | Oldest Aero version that works, for example `0.7.0` |
+| `needs` | Ids of modules that must load first. Their classes are visible to this module |
+| `replacesPlugin` | Name of the plugin this module used to be. The module is skipped while that plugin is installed |
+
+Modules see `aero-api`, the module API and the server, but no other classes of Aero. Libraries have to be inside the module's JAR.
+
+To try a module on your own server, put the JAR into `modules/` and its id into Aero's `config.yml`:
+
+```yaml
+modules:
+  local:
+    - hello
+```
+
 ## Proxy & Control Plane Capabilities
 
 ### Auto-Scale Join Queue (Velocity)
@@ -167,6 +230,8 @@ Primary command root is **`/ae`** (alias **`/aec`**) on proxies (Velocity/Bungee
 | `/ae status` / `/aes status` | `aelion.aero.info` | All | Live diagnostics: control plane, panel RTT, ETag 304 hit ratio, TPS/MSPT/heap/players, drain & local state |
 | `/ae ping` / `/aes ping` | `aelion.aero.info` | All | Probe Aelion Cloud Panel reachability |
 | `/ae servers list [--names]` / `/aes …` | `aelion.aero.info` | All | List fleet servers for this owner |
+| `/ae modules` / `/aes modules` | `aelion.aero.info` | All | List Aero modules and why one did not load |
+| `/ae modules reload <module>` / `/aes …` | `aelion.aero.admin` | All | Read a module's settings again |
 | `/ae reload` / `/aes reload` | `aelion.aero.admin` | All | Reload configuration (and restart Velocity control plane) |
 | `/ae kick <player> [message…]` / `/aes …` | `aelion.aero.admin` | All | Kick an online player |
 | `/ae transfer <player> server=\|group=` / `/aes …` | `aelion.aero.admin` | All | Transfer an online player to a server or group |
