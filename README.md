@@ -126,11 +126,14 @@ join-queue:
   max-wait-seconds: 45
   max-queue-size: 200
   actionbar-interval-ms: 1500
+  party-pass-seconds: 15
 ```
 
 Players can inspect or exit their queue with `/ae queue status` and `/ae queue leave`.
 
 Every Aero transfer (queue, `/ae transfer`, `/ae send`, drain, control API and plugin API) holds a slot on its target until the player arrives or fails to connect, so transfers at the same moment cannot share the last free slot.
+
+Plugins on the proxy can move players together with `AeroFleetService.transferTogether(players, group)`. It picks one server with room for all of them. If there is none, they wait in the queue as a single entry, led by the first player. Smaller entries may pass such a party for `party-pass-seconds`; after that, free slots are kept until it fits. `connectTogether(players, server)` does the same for one specific server, without queueing.
 
 ### Graceful Drain & Maintenance
 

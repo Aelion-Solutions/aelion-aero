@@ -1,6 +1,7 @@
 package com.aelion.aero.bungee;
 
 import com.aelion.aero.api.FleetGroupSnapshot;
+import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.SlotReservations;
 import java.util.Collections;
 import java.util.List;
@@ -11,6 +12,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import net.md_5.bungee.api.config.ServerInfo;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
 
@@ -22,10 +24,16 @@ final class PlayerTransfers {
     private final BackendRegistryService registry;
     private final SlotReservations reservations;
     private final Set<Attempt> attempts = ConcurrentHashMap.newKeySet();
+    private final Supplier<JoinQueueService> joinQueueSupplier;
 
-    PlayerTransfers(BackendRegistryService registry, SlotReservations reservations) {
+    PlayerTransfers(
+            BackendRegistryService registry,
+            SlotReservations reservations,
+            Supplier<JoinQueueService> joinQueueSupplier
+    ) {
         this.registry = registry;
         this.reservations = reservations;
+        this.joinQueueSupplier = joinQueueSupplier;
     }
 
     /** Send the player to a server the caller already chose, even if it is full. */
@@ -37,9 +45,13 @@ final class PlayerTransfers {
     /**
      * Send the player to a joinable member of the group.
      *
-     * @return {@code false} if no member has a free slot
+     * @return {@code false} if no member has a free slot, or free slots are kept for a queued party
      */
     boolean connectToGroup(ProxiedPlayer player, String groupKey, List<FleetGroupSnapshot> fleetGroups) {
+        JoinQueueService queue = joinQueueSupplier.get();
+        if (queue != null && queue.holdsSlotsForParty(groupKey)) {
+            return false;
+        }
         AtomicReference<ServerInfo> target = new AtomicReference<>();
         reservations.reserve(Collections.singleton(player.getUniqueId()), held -> {
             Optional<ServerInfo> picked = registry.resolveJoinableGroupTarget(
@@ -54,30 +66,31 @@ final class PlayerTransfers {
         return true;
     }
 
-    /**
-     * Connect a player whose slot is already held. BungeeCord reports success as soon as the backend
-     * accepts the TCP connection, so this waits until the player really switched.
-     *
-     * @return completes with whether the player arrived
-     */
-    CompletableFuture<Boolean> send(ProxiedPlayer player, ServerInfo target) {
+    /** Connect a player whose slot is already held, and free it if they do not arrive. */
+    void send(ProxiedPlayer player, ServerInfo target) {
         UUID playerId = player.getUniqueId();
-        Attempt attempt = new Attempt(playerId, target.getName());
+        sendAndAwait(player, target).thenAccept(arrived -> {
+            if (!arrived) {
+                reservations.failed(playerId, target.getName());
+            }
+        });
+    }
+
+    /**
+     * Connect a player and complete with whether they arrived. BungeeCord reports success as soon as
+     * the backend accepts the TCP connection, so this waits until the player really switched.
+     */
+    CompletableFuture<Boolean> sendAndAwait(ProxiedPlayer player, ServerInfo target) {
+        Attempt attempt = new Attempt(player.getUniqueId(), target.getName());
         attempts.add(attempt);
-        attempt.arrived
-                .completeOnTimeout(false, SlotReservations.DEFAULT_TTL_MS, TimeUnit.MILLISECONDS)
-                .whenComplete((ok, error) -> {
-                    attempts.remove(attempt);
-                    if (!Boolean.TRUE.equals(ok)) {
-                        reservations.failed(playerId, target.getName());
-                    }
-                });
+        attempt.arrived.completeOnTimeout(false, SlotReservations.DEFAULT_TTL_MS, TimeUnit.MILLISECONDS);
+        CompletableFuture<Boolean> result = attempt.arrived.whenComplete((ok, error) -> attempts.remove(attempt));
         player.connect(target, (ok, error) -> {
             if (error != null || !Boolean.TRUE.equals(ok)) {
                 attempt.arrived.complete(false);
             }
         });
-        return attempt.arrived;
+        return result;
     }
 
     void onArrived(UUID playerId, String serverName) {

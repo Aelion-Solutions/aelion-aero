@@ -54,7 +54,7 @@ class PlayerTransfersTest {
         sky.setGroupId("skywars");
         sky.setMaxPlayers(1);
         registry.apply(new BackendRegistry(Collections.singletonList(sky)));
-        transfers = new PlayerTransfers(registry, reservations);
+        transfers = new PlayerTransfers(registry, reservations, () -> null);
     }
 
     @Test

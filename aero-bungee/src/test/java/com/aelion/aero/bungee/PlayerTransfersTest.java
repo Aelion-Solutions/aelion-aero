@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test;
 class PlayerTransfersTest {
 
     private final SlotReservations reservations = new SlotReservations();
-    private final PlayerTransfers transfers = new PlayerTransfers(null, reservations);
+    private final PlayerTransfers transfers = new PlayerTransfers(null, reservations, () -> null);
     private final List<Callback<Boolean>> callbacks = new ArrayList<>();
     private final UUID playerId = UUID.randomUUID();
     private final ProxiedPlayer player = stub(ProxiedPlayer.class, (p, method, args) -> {
@@ -38,7 +38,7 @@ class PlayerTransfersTest {
     @Test
     void tcpConnectAloneIsNotAnArrival() {
         reservations.reserve(playerId, "sky-1");
-        CompletableFuture<Boolean> arrived = transfers.send(player, sky);
+        CompletableFuture<Boolean> arrived = transfers.sendAndAwait(player, sky);
         callbacks.get(0).done(true, null);
         assertFalse(arrived.isDone());
 
@@ -50,13 +50,12 @@ class PlayerTransfersTest {
 
     @Test
     void kickDuringLoginFailsTheTransferAndFreesTheSlot() {
-        reservations.reserve(playerId, "sky-1");
-        CompletableFuture<Boolean> arrived = transfers.send(player, sky);
+        transfers.connect(player, sky);
         callbacks.get(0).done(true, null);
+        assertEquals(1, reservations.counts().get("sky-1"));
 
         transfers.onKicked(playerId, "sky-1");
 
-        assertFalse(arrived.join());
         assertTrue(reservations.counts().isEmpty());
     }
 

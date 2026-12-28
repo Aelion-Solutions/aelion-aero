@@ -2,6 +2,7 @@ package com.aelion.aero.common.control;
 
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -12,8 +13,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
 /**
@@ -91,7 +94,7 @@ public final class ConnectionTactics {
             return role;
         }
 
-        boolean isEffectivelyJoinable() {
+        boolean isOpen() {
             return !hasJoinable || joinable;
         }
     }
@@ -241,7 +244,7 @@ public final class ConnectionTactics {
 
     private static String pickFirstJoinableUngrouped(List<Candidate> roleCandidates) {
         for (Candidate c : roleCandidates) {
-            if (Strings.isBlank(c.groupId()) && c.isEffectivelyJoinable()) {
+            if (Strings.isBlank(c.groupId()) && c.isOpen()) {
                 return c.name();
             }
         }
@@ -323,7 +326,7 @@ public final class ConnectionTactics {
             if (m == null) {
                 continue;
             }
-            if (m.isEffectivelyJoinable()) {
+            if (m.isOpen()) {
                 joinable.add(m);
             }
         }
@@ -371,6 +374,35 @@ public final class ConnectionTactics {
             }
         });
         return joinable.get(0);
+    }
+
+    /**
+     * Keep the candidates that can take all of {@code players}. Players already on a candidate need
+     * no extra slot there, but a server that holds all of them already is no target.
+     */
+    public static List<Candidate> withRoomFor(
+            Collection<UUID> players,
+            List<Candidate> candidates,
+            Function<UUID, String> currentServer
+    ) {
+        List<Candidate> out = new ArrayList<Candidate>();
+        for (Candidate c : candidates) {
+            int moving = 0;
+            for (UUID player : players) {
+                if (!sameServer(currentServer.apply(player), c.name())) {
+                    moving++;
+                }
+            }
+            if (moving > 0 && c.maxPlayers() - c.currentPlayers() >= moving) {
+                out.add(c);
+            }
+        }
+        return out;
+    }
+
+    static boolean sameServer(String a, String b) {
+        String left = sanitize(a);
+        return !left.isEmpty() && left.equals(sanitize(b));
     }
 
     /**

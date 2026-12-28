@@ -49,7 +49,7 @@ final class BackendPlayerRouter implements Listener {
             JoinQueueService joinQueueService,
             Logger logger
     ) {
-        this(registryService, sessionTracker, joinQueueService, new PlayerTransfers(registryService, new SlotReservations()), AeroConfig::empty, logger);
+        this(registryService, sessionTracker, joinQueueService, new PlayerTransfers(registryService, new SlotReservations(), () -> joinQueueService), AeroConfig::empty, logger);
     }
 
     BackendPlayerRouter(

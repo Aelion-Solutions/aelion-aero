@@ -1,7 +1,9 @@
 package com.aelion.aero.api;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -118,6 +120,45 @@ public interface AeroFleetService {
      * @return {@code true} if Connect was sent; {@code false} if no joinable member / offline / failed
      */
     boolean transferToGroup(UUID playerId, String groupIdOrName);
+
+    /**
+     * Move players to one member of a fleet group that has room for all of them.
+     *
+     * <p>If no member has room, they wait in the join queue as one entry, led by the first player:
+     * when that player leaves the queue, everyone does. The future then completes with
+     * {@code QUEUED} right away. A player who fails to connect does not bring the others back.
+     *
+     * <p>Only proxies can do this. Other implementations return {@code UNSUPPORTED}.
+     *
+     * @param players       players connected to this proxy, leader first
+     * @param groupIdOrName panel group id or display name
+     * @return future with the outcome; it never completes exceptionally and may complete on a
+     *         network thread
+     */
+    default CompletableFuture<GroupTransferResult> transferTogether(
+            Collection<UUID> players, String groupIdOrName) {
+        return CompletableFuture.completedFuture(GroupTransferResult.of(
+                GroupTransferResult.Status.UNSUPPORTED, players, GroupTransferResult.PlayerOutcome.NOT_MOVED));
+    }
+
+    /**
+     * Move players to one specific server, but only if it has room for all of them.
+     *
+     * <p>Never queues and never picks another server. Players who are already there count as
+     * connected and need no extra slot.
+     *
+     * <p>Only proxies can do this. Other implementations return {@code UNSUPPORTED}.
+     *
+     * @param players         players connected to this proxy
+     * @param proxyServerName server name as known to the proxy
+     * @return future with the outcome; it never completes exceptionally and may complete on a
+     *         network thread
+     */
+    default CompletableFuture<GroupTransferResult> connectTogether(
+            Collection<UUID> players, String proxyServerName) {
+        return CompletableFuture.completedFuture(GroupTransferResult.of(
+                GroupTransferResult.Status.UNSUPPORTED, players, GroupTransferResult.PlayerOutcome.NOT_MOVED));
+    }
 
     /**
      * Returns the latest atomic fleet snapshot (servers, groups, and fetch timestamp).
