@@ -5,6 +5,7 @@ import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.api.FleetSnapshot;
 import com.aelion.aero.api.GroupTransferResult;
+import com.aelion.aero.api.ServerRole;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
@@ -264,6 +265,12 @@ final class VelocityFleetService implements AeroFleetService {
             Collection<UUID> players, String proxyServerName) {
         whitelistGuard.checkAccess("connectTogether", false);
         return groupTransfersSupplier.get().connectTogether(players, proxyServerName);
+    }
+
+    @Override
+    public ServerRole serverRole(String proxyServerName) {
+        whitelistGuard.checkAccess("serverRole", true);
+        return registrySupplier.get().roleOf(proxyServerName);
     }
 
     @Override
