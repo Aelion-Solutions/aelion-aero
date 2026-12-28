@@ -11,7 +11,7 @@ import net.md_5.bungee.event.EventHandler;
 /**
  * Quit cleanup + chat delivery for {@link FleetNotifyService} (push via control API).
  */
-final class BungeeFleetNotifyBridge implements Listener {
+public final class BungeeFleetNotifyBridge implements Listener {
 
     private final AeroBungeePlugin plugin;
     private final FleetNotifyService notifyService;
