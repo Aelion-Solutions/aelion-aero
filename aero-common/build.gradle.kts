@@ -18,12 +18,16 @@ tasks.withType<JavaCompile>().configureEach {
     options.release.set(8)
 }
 
-tasks.processResources {
+val generateVersion = tasks.register<Copy>("generateVersion") {
     val props = mapOf("version" to project.version.toString())
     inputs.properties(props)
-    filesMatching("com/aelion/aero/common/version.properties") {
-        expand(props)
-    }
+    from("src/main/templates")
+    into(layout.buildDirectory.dir("generated/sources/version"))
+    expand(props)
+}
+
+sourceSets.main {
+    java.srcDir(generateVersion)
 }
 
 tasks.test {

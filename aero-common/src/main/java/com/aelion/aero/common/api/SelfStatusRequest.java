@@ -167,7 +167,7 @@ public final class SelfStatusRequest {
         if (!report.active()) {
             return;
         }
-        aeroVersion = AeroVersion.running();
+        aeroVersion = AeroVersion.VERSION;
         moduleApi = Integer.valueOf(ModuleManager.MODULE_API);
         modules = report.modules();
         modulesError = report.error();

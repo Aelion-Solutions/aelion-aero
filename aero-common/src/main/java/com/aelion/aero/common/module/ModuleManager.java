@@ -99,7 +99,7 @@ public final class ModuleManager {
      * @param localModules ids from {@code modules.local}
      */
     public ModuleManager(Path dataFolder, Collection<String> localModules, ModulePlatform platform) {
-        this(dataFolder, localModules, platform, AeroVersion.running());
+        this(dataFolder, localModules, platform, AeroVersion.VERSION);
     }
 
     ModuleManager(Path dataFolder, Collection<String> localModules, ModulePlatform platform, String aeroVersion) {

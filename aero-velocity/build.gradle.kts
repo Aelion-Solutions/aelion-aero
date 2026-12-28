@@ -22,6 +22,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    systemProperty("aero.version", project.version.toString())
 }
 
 tasks.jar {

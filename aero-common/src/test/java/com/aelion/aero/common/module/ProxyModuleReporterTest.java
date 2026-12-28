@@ -37,7 +37,7 @@ class ProxyModuleReporterTest {
 
             SelfStatusRequest request = sent.poll(5, TimeUnit.SECONDS);
             JsonNode json = AeroJson.mapper().valueToTree(request);
-            assertEquals(AeroVersion.running(), json.path("aeroVersion").asText());
+            assertEquals(AeroVersion.VERSION, json.path("aeroVersion").asText());
             assertEquals(1, json.path("moduleApi").asInt());
             assertEquals("party", json.at("/modules/0/id").asText());
             assertEquals("1.2.0", json.at("/modules/0/version").asText());
