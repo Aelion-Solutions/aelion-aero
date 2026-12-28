@@ -178,7 +178,6 @@ public final class AeroVelocityPlugin {
         }
         if (modules != null) {
             modules.stop();
-            modules = null;
         }
         if (joinQueueTickTask != null) {
             joinQueueTickTask.cancel();

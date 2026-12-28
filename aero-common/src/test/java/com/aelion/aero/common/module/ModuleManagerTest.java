@@ -239,6 +239,32 @@ class ModuleManagerTest {
     }
 
     @Test
+    void aHangingModuleDoesNotHoldUpTheShutdown() throws Exception {
+        jars.module("aaa").body(LOG_LIFECYCLE).listed(false);
+        jars.module("hangs").body("public void enable(ModuleContext c) throws Exception {\n"
+                + "  c.logger().info(\"waiting\"); synchronized (c) { c.wait(1500); } }").listed(false);
+        jars.module("later").body(LOG_LIFECYCLE).listed(false);
+        ModuleManager manager = new ModuleManager(aero, Collections.<String>emptyList(), platform, "0.7.5");
+        manager.stopTimeoutMs = 50L;
+        platform.log = Collections.synchronizedList(platform.log);
+        Thread starting = new Thread(() -> manager.start(fleet));
+        starting.start();
+        while (!platform.log.contains("[hangs] waiting")) {
+            assertTrue(starting.isAlive());
+            Thread.sleep(5L);
+        }
+
+        manager.stop();
+        assertTrue(starting.isAlive());
+        assertEquals("Module hangs is still busy.", manager.reload("aaa"));
+
+        starting.join();
+        assertEquals("aaa=loaded hangs=loaded later=failed", states(manager));
+        assertTrue(platform.log.contains("[aaa] disabled"));
+        assertFalse(platform.log.contains("[later] enabled"));
+    }
+
+    @Test
     void keepsMessagesFromModulesOutOfTheReport() throws Exception {
         jars.module("signs").body("public void enable(ModuleContext c) {\n"
                 + "  throw new IllegalStateException(\"jdbc:mysql://u:hunter2@db\"); }").listed(false);

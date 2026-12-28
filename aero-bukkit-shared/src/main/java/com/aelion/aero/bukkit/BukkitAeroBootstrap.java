@@ -280,8 +280,6 @@ public final class BukkitAeroBootstrap {
             selfStatusReporter.stop();
             selfStatusReporter = null;
         }
-        // Last, so that a status sent until now still names the modules.
-        modules = null;
         if (telemetryCollector != null) {
             telemetryCollector.stop();
             telemetryCollector = null;

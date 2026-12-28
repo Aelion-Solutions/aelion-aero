@@ -24,6 +24,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -80,11 +82,16 @@ public final class ModuleManager {
     private final String listError;
     private final Map<String, Slot> slots = new TreeMap<String, Slot>();
     private final List<Slot> started = new ArrayList<Slot>();
-    /** Loaders of the modules that may run code now, see {@link #owns}. */
+    /** Loaders this manager made, see {@link #owns}. */
     private final Set<ModuleClassLoader> loaders =
             Collections.newSetFromMap(new ConcurrentHashMap<ModuleClassLoader, Boolean>());
     private volatile ModuleReport report;
-    private boolean stopped;
+    private final ReentrantLock lock = new ReentrantLock();
+    private volatile boolean stopped;
+    /** Module whose code ran last, to name it if it hangs. */
+    private volatile String running;
+    /** Changed by tests. */
+    long stopTimeoutMs = 5_000L;
 
     /**
      * Reads the list, but loads nothing yet.
@@ -166,7 +173,7 @@ public final class ModuleManager {
     }
 
     /**
-     * Whether this manager made the class loader and its module may run. The access check asks, since
+     * Whether this manager made the class loader. The access check asks, since
      * other plugins can create a manager for modules of their own.
      */
     public boolean owns(ModuleClassLoader loader) {
@@ -179,10 +186,22 @@ public final class ModuleManager {
     }
 
     /** Load and start all modules. A module that fails does not stop the others. */
-    public synchronized void start(AeroFleetService fleet) {
-        if (!active || stopped) {
+    public void start(AeroFleetService fleet) {
+        if (!active) {
             return;
         }
+        lock.lock();
+        try {
+            startAll(fleet);
+            if (stopped) {
+                stopStarted();
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void startAll(AeroFleetService fleet) {
         for (Slot slot : slots.values()) {
             try {
                 prepare(slot);
@@ -205,17 +224,39 @@ public final class ModuleManager {
     }
 
     /** Stop all modules, the ones started last first. */
-    public synchronized void stop() {
+    public void stop() {
         stopped = true;
-        for (int i = started.size() - 1; i >= 0; i--) {
-            Slot slot = started.get(i);
+        if (!lockForStop()) {
+            platform.write(Level.WARNING, "Module " + running + " is still busy, so the modules are not stopped"
+                    + " properly", null);
+            return; // If the module ever returns, start() or reload() stops them.
+        }
+        try {
+            stopStarted();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Module code may hang, for example on a database. That must not keep the server from stopping. */
+    private boolean lockForStop() {
+        try {
+            return lock.tryLock(stopTimeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return lock.tryLock();
+        }
+    }
+
+    private void stopStarted() {
+        while (!started.isEmpty()) {
+            Slot slot = started.remove(started.size() - 1);
             slot.scope.call("stopping", null, () -> {
                 slot.module.disable();
                 return null;
             });
-            release(slot);
+            slot.scope.close();
         }
-        started.clear();
     }
 
     /**
@@ -223,11 +264,26 @@ public final class ModuleManager {
      *
      * @return {@code null} if it worked, else what went wrong
      */
-    public synchronized String reload(String id) {
+    public String reload(String id) {
+        if (!lock.tryLock()) {
+            return "Module " + running + " is still busy.";
+        }
+        try {
+            return reloadLocked(id);
+        } finally {
+            if (stopped) {
+                stopStarted();
+            }
+            lock.unlock();
+        }
+    }
+
+    private String reloadLocked(String id) {
         Slot slot = slots.get(id);
         if (slot == null || !started.contains(slot)) {
             return "Module " + id + " is not running.";
         }
+        running = id;
         ModuleConfig previous = slot.context.config();
         try {
             slot.context.replaceConfig(YamlModuleConfig.load(slot.context.dataFolder(), slot.defaultConfig));
@@ -317,6 +373,9 @@ public final class ModuleManager {
         }
         slot.visiting = true;
         try {
+            if (stopped) {
+                throw new ModuleException("Aero is stopping");
+            }
             List<ModuleClassLoader> needed = new ArrayList<ModuleClassLoader>();
             for (String id : slot.manifest.needs) {
                 Slot other = slots.get(id);
@@ -363,6 +422,7 @@ public final class ModuleManager {
                     slot.scope,
                     new ModuleFleet(fleet, slot.loader, slot.scope),
                     YamlModuleConfig.load(folder, slot.defaultConfig)));
+            running = slot.id;
             slot.scope.callOrThrow(() -> {
                 Class<?> main = Class.forName(manifest.mainClass(platform.key()), true, slot.loader);
                 if (!AeroModule.class.isAssignableFrom(main)) {
@@ -373,7 +433,9 @@ public final class ModuleManager {
                 return null;
             });
         } catch (Throwable e) {
-            release(slot);
+            if (slot.scope != null) {
+                slot.scope.close();
+            }
             throw asModuleException("Could not start", e);
         }
     }
@@ -381,15 +443,6 @@ public final class ModuleManager {
     @SuppressWarnings("unchecked")
     private static void enable(AeroModule<?> module, ModuleContextBase context) throws Exception {
         ((AeroModule<ModuleContextBase>) module).enable(context);
-    }
-
-    private void release(Slot slot) {
-        if (slot.scope != null) {
-            slot.scope.close();
-        }
-        if (slot.loader != null) {
-            loaders.remove(slot.loader);
-        }
     }
 
     private void reject(Slot slot, ModuleException error) {

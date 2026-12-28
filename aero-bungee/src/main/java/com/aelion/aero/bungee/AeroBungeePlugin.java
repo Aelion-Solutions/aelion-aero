@@ -146,7 +146,6 @@ public final class AeroBungeePlugin extends Plugin {
         }
         if (modules != null) {
             modules.stop();
-            modules = null;
         }
         if (joinQueueTickTask != null) {
             joinQueueTickTask.cancel();

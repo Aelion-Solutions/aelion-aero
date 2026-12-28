@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -52,6 +53,12 @@ public final class ModuleClassLoader extends ClassLoader {
         @Override
         protected URLConnection openConnection(URL url) {
             return new ResourceConnection(url);
+        }
+
+        /** The host is the module's id. Comparing two URLs must not ask DNS for it. */
+        @Override
+        protected InetAddress getHostAddress(URL url) {
+            return null;
         }
     };
 
@@ -163,7 +170,7 @@ public final class ModuleClassLoader extends ClassLoader {
         }
         try {
             String path = new URI(null, null, "/" + name, null).getRawPath();
-            return new URL(PROTOCOL, "", -1, path, handler);
+            return new URL(PROTOCOL, moduleId, -1, path, handler);
         } catch (URISyntaxException | MalformedURLException e) {
             return null;
         }

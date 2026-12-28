@@ -22,7 +22,7 @@ import java.util.logging.Level;
 /** Platform without a server: commands and tasks land in maps and lists the test can look at. */
 final class FakePlatform implements ModulePlatform {
 
-    final List<String> log = new ArrayList<String>();
+    List<String> log = new ArrayList<String>();
     final Set<String> installed = new HashSet<String>();
     final Set<String> enabled = new HashSet<String>();
     final List<Runnable> tasks = new ArrayList<Runnable>();
