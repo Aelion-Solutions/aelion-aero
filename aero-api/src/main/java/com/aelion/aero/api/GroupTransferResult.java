@@ -25,6 +25,11 @@ public final class GroupTransferResult {
         TOO_LARGE,
         /** Nobody was moved: the target is unknown, full or closed, and queueing was not possible. */
         NO_CAPACITY,
+        /**
+         * The proxy took the request but did not answer in time. Players may still be on their way,
+         * so do not move them another way.
+         */
+        UNCONFIRMED,
         /** This Aero implementation cannot move players together. */
         UNSUPPORTED
     }

@@ -12,6 +12,7 @@ import com.aelion.aero.common.config.AeroConfig;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +91,24 @@ class GroupTransfersTest {
     }
 
     @Test
+    void moveToAnotherServerDoesNotGetTheResultOfTheRunningOne() {
+        servers.put("sky-1", new int[] {0, 8});
+        servers.put("bed-1", new int[] {0, 8});
+        CompletableFuture<GroupTransferResult> first = transfers.connectTogether(party, "sky-1");
+        connecting.get(leader).complete(true);
+        location.put(leader, "sky-1");
+
+        CompletableFuture<GroupTransferResult> second =
+                transfers.connectTogether(Arrays.asList(leader, ben), "bed-1");
+        connecting.get(leader).complete(true);
+        connecting.get(ben).complete(true);
+
+        assertFalse(first.isDone());
+        assertEquals("bed-1", second.join().server());
+        assertEquals(2, second.join().players().size());
+    }
+
+    @Test
     void queuesTogetherWhenNoServerFitsEveryone() {
         servers.put("sky-1", new int[] {6, 8});
 
@@ -149,6 +168,119 @@ class GroupTransfersTest {
         assertEquals(Status.NO_CAPACITY, transfers.connectTogether(party, "gone").join().status());
         assertEquals(0, queue.totalQueued());
         assertTrue(connecting.isEmpty());
+    }
+
+    @Test
+    void backendRequestMovesOnlyPlayersOnThatBackend() {
+        servers.put("sky-1", new int[] {0, 8});
+        location.put(cleo, "bed-7");
+        BackendFixture backend = new BackendFixture("lobby-1");
+
+        CompletableFuture<GroupTransferResult> result =
+                backend.client.request(BackendTransferMessage.Kind.GROUP, party, "skywars");
+        assertEquals(new HashSet<>(Arrays.asList(leader, ben)), connecting.keySet());
+        connecting.values().forEach(f -> f.complete(true));
+
+        assertEquals(Status.PARTIAL, result.join().status());
+        assertEquals("sky-1", result.join().server());
+        assertEquals(PlayerOutcome.CONNECTED, result.join().players().get(ben));
+        assertEquals(PlayerOutcome.NOT_MOVED, result.join().players().get(cleo));
+    }
+
+    @Test
+    void backendWithoutAnAnswerCountsPlayersWhoLeftAsMoved() {
+        servers.put("sky-1", new int[] {0, 8});
+        BackendFixture backend = new BackendFixture("lobby-1");
+        backend.answers = false;
+        CompletableFuture<GroupTransferResult> result =
+                backend.client.request(BackendTransferMessage.Kind.SERVER, party, "sky-1");
+        party.forEach(player -> location.put(player, "sky-1"));
+
+        backend.timeout.run();
+
+        assertEquals(Status.CONNECTED, result.join().status());
+        assertNull(result.join().server());
+    }
+
+    @Test
+    void slowMoveIsUnconfirmedInsteadOfUnsupported() {
+        servers.put("sky-1", new int[] {0, 8});
+        BackendFixture backend = new BackendFixture("lobby-1");
+        CompletableFuture<GroupTransferResult> result =
+                backend.client.request(BackendTransferMessage.Kind.SERVER, party, "sky-1");
+
+        backend.client.close();
+
+        assertEquals(Status.UNCONFIRMED, result.join().status());
+    }
+
+    @Test
+    void backendRejectsTargetsTheProxyWouldIgnore() {
+        BackendFixture backend = new BackendFixture("lobby-1");
+        String tooLong = new String(new char[70_000]).replace('\0', 'a');
+
+        assertEquals(Status.NO_CAPACITY, backend.client
+                .request(BackendTransferMessage.Kind.GROUP, party, tooLong).join().status());
+    }
+
+    @Test
+    void backendBehindAnOldProxyGetsUnsupported() {
+        BackendFixture backend = new BackendFixture("lobby-1");
+        backend.proxyListens = false;
+
+        assertEquals(Status.UNSUPPORTED, backend.client
+                .request(BackendTransferMessage.Kind.GROUP, party, "skywars").join().status());
+    }
+
+    @Test
+    void brokenBackendMessagesAreIgnored() {
+        BackendTransferHandler handler = new BackendTransferHandler(() -> transfers, bridge);
+        List<byte[]> replies = new ArrayList<>();
+        byte[] valid = BackendTransferMessage.encode(new BackendTransferMessage.Request(
+                UUID.randomUUID(), BackendTransferMessage.Kind.GROUP, "skywars", party));
+
+        handler.handle(new byte[0], "lobby-1", replies::add);
+        handler.handle(new byte[] {9, 1, 2}, "lobby-1", replies::add);
+        handler.handle(Arrays.copyOf(valid, valid.length - 5), "lobby-1", replies::add);
+
+        assertTrue(replies.isEmpty());
+        assertTrue(connecting.isEmpty());
+    }
+
+    /** A backend and the proxy, connected without a network in between. */
+    private final class BackendFixture implements BackendTransferClient.Bridge {
+        final String name;
+        final BackendTransferClient client = new BackendTransferClient(this);
+        final BackendTransferHandler proxy = new BackendTransferHandler(() -> transfers, bridge);
+        boolean proxyListens = true;
+        boolean answers = true;
+        Runnable timeout;
+
+        BackendFixture(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public boolean isPlayerHere(UUID playerId) {
+            return name.equals(location.get(playerId));
+        }
+
+        @Override
+        public boolean send(UUID carrier, byte[] message) {
+            if (proxyListens) {
+                proxy.handle(message, name, reply -> {
+                    if (answers) {
+                        client.onMessage(reply);
+                    }
+                });
+            }
+            return proxyListens;
+        }
+
+        @Override
+        public void runLater(long seconds, Runnable task) {
+            timeout = task;
+        }
     }
 
     private final class FakeBridge implements GroupTransfers.Bridge {

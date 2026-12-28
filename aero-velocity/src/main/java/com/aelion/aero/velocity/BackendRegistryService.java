@@ -2,6 +2,7 @@ package com.aelion.aero.velocity;
 
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
+import com.aelion.aero.api.ServerRole;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ConnectionTactics;
@@ -174,13 +175,15 @@ final class BackendRegistryService {
 
     /**
      * The panel only pushes the registry when a server changes state, so a server that was full back
-     * then stays marked as not joinable. The polled fleet snapshot knows when it has room again.
+     * then stays marked as not joinable. The polled fleet snapshot knows when it has room again. A
+     * server that was closed for any other reason stays closed until the next push.
      */
-    private static ConnectionTactics.Candidate withPanelState(
+    private ConnectionTactics.Candidate withPanelState(
             ConnectionTactics.Candidate candidate,
             FleetServerSnapshot panel
     ) {
-        if (panel == null || !panel.joinable() || (candidate.hasJoinable() && candidate.joinable())) {
+        if (panel == null || !panel.joinable() || (candidate.hasJoinable() && candidate.joinable())
+                || !wasFullWhenPushed(candidate.name())) {
             return candidate;
         }
         int maxPlayers = panel.maxPlayers() > 0 ? panel.maxPlayers() : Integer.MAX_VALUE;
@@ -193,6 +196,25 @@ final class BackendRegistryService {
                 candidate.currentPlayers() < maxPlayers,
                 true,
                 candidate.role());
+    }
+
+    ServerRole roleOf(String serverName) {
+        String wanted = sanitizeName(serverName);
+        for (BackendEntry entry : lastApplied.get().validBackends()) {
+            if (sanitizeName(entry.getName()).equals(wanted)) {
+                return ServerRole.valueOf(entry.getRole().name());
+            }
+        }
+        return ServerRole.UNKNOWN;
+    }
+
+    private boolean wasFullWhenPushed(String serverName) {
+        for (BackendEntry entry : lastApplied.get().validBackends()) {
+            if (sanitizeName(entry.getName()).equals(sanitizeName(serverName))) {
+                return entry.getMaxPlayers() > 0 && entry.getCurrentPlayers() >= entry.getMaxPlayers();
+            }
+        }
+        return false;
     }
 
     /**

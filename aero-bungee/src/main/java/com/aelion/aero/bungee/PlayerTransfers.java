@@ -99,7 +99,10 @@ final class PlayerTransfers {
     }
 
     void onKicked(UUID playerId, String serverName) {
-        finish(playerId, serverName, false);
+        if (!finish(playerId, serverName, false)) {
+            // Evacuated players are not tracked as an attempt but hold a slot too.
+            reservations.failed(playerId, serverName);
+        }
     }
 
     void onDisconnected(UUID playerId) {
@@ -107,13 +110,15 @@ final class PlayerTransfers {
         reservations.disconnected(playerId);
     }
 
-    private void finish(UUID playerId, String serverName, boolean arrived) {
+    private boolean finish(UUID playerId, String serverName, boolean arrived) {
+        boolean found = false;
         for (Attempt attempt : attempts) {
             if (attempt.playerId.equals(playerId)
                     && (serverName == null || attempt.serverName.equalsIgnoreCase(serverName))) {
-                attempt.arrived.complete(arrived);
+                found |= attempt.arrived.complete(arrived);
             }
         }
+        return found;
     }
 
     private static final class Attempt {

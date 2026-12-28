@@ -5,6 +5,7 @@ import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.api.FleetSnapshot;
 import com.aelion.aero.api.GroupTransferResult;
+import com.aelion.aero.api.ServerRole;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -139,6 +140,11 @@ final class ModuleFleet implements AeroFleetService {
     @Override
     public CompletableFuture<GroupTransferResult> connectTogether(Collection<UUID> players, String proxyServerName) {
         return as(() -> fleet.connectTogether(players, proxyServerName));
+    }
+
+    @Override
+    public ServerRole serverRole(String proxyServerName) {
+        return as(() -> fleet.serverRole(proxyServerName));
     }
 
     @Override

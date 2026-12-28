@@ -101,20 +101,36 @@ class PlayerTransfersTest {
 
     @Test
     void serverThatWasFullAtTheLastPushIsUsedAgainOnceThePanelReportsRoom() {
+        pushAsNotJoinable(1);
+        assertFalse(transfers.connectToGroup(stubPlayer(), "skywars", Collections.emptyList()));
+
+        assertTrue(transfers.connectToGroup(stubPlayer(), "skywars", polledAsJoinable()));
+        assertFalse(transfers.connectToGroup(stubPlayer(), "skywars", polledAsJoinable()),
+                "held slots still count");
+    }
+
+    @Test
+    void stoppingServerStaysClosedWhileThePolledSnapshotIsStillOld() {
+        pushAsNotJoinable(0);
+
+        assertFalse(transfers.connectToGroup(stubPlayer(), "skywars", polledAsJoinable()));
+    }
+
+    private void pushAsNotJoinable(int players) {
         BackendEntry sky = new BackendEntry("sky-1", "127.0.0.1:25565", ProxyBackendRole.BACKEND);
         sky.setGroupId("skywars");
         sky.setMaxPlayers(1);
+        sky.setCurrentPlayers(players);
         sky.setJoinable(false);
         registry.apply(new BackendRegistry(Collections.singletonList(sky)));
-        assertFalse(transfers.connectToGroup(stubPlayer(), "skywars", Collections.emptyList()));
+    }
 
-        List<FleetGroupSnapshot> polled = Collections.singletonList(new FleetGroupSnapshot(
-                "skywars", "SkyWars", "running", 0, 1, 1, "running", Collections.singletonList(new FleetServerSnapshot(
+    private static List<FleetGroupSnapshot> polledAsJoinable() {
+        return Collections.singletonList(new FleetGroupSnapshot(
+                "skywars", "SkyWars", "running", 0, 1, 1, "running",
+                Collections.singletonList(new FleetServerSnapshot(
                         "id", "sky-1", "running", "paper", "running", 0, 1,
                         "skywars", "SkyWars", true, "sky-1"))));
-
-        assertTrue(transfers.connectToGroup(stubPlayer(), "skywars", polled));
-        assertFalse(transfers.connectToGroup(stubPlayer(), "skywars", polled), "held slots still count");
     }
 
     private Player stubPlayer() {

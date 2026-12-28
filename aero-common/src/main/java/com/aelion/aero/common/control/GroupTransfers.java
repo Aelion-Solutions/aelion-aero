@@ -5,10 +5,13 @@ import com.aelion.aero.api.GroupTransferResult.PlayerOutcome;
 import com.aelion.aero.api.GroupTransferResult.Status;
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -40,9 +43,12 @@ public final class GroupTransfers {
     private final Bridge bridge;
     private final SlotReservations reservations;
     private final JoinQueueService queue;
-    /** Running moves by leader, so a double click joins the first move instead of starting another. */
-    private final Map<UUID, CompletableFuture<GroupTransferResult>> running =
-            new ConcurrentHashMap<UUID, CompletableFuture<GroupTransferResult>>();
+    /**
+     * Running moves by target and players, so a double click joins the first move instead of
+     * starting another.
+     */
+    private final Map<List<Object>, CompletableFuture<GroupTransferResult>> running =
+            new ConcurrentHashMap<List<Object>, CompletableFuture<GroupTransferResult>>();
     private final ConnectionTactics.RoundRobinState roundRobin = new ConnectionTactics.RoundRobinState();
 
     public GroupTransfers(Bridge bridge, SlotReservations reservations, JoinQueueService queue) {
@@ -55,7 +61,7 @@ public final class GroupTransfers {
     public CompletableFuture<GroupTransferResult> transferTogether(Collection<UUID> players, String groupKey) {
         Map<UUID, PlayerOutcome> outcomes = outcomesOf(players);
         List<UUID> online = onlineOf(outcomes);
-        return once(online, () -> moveToGroup(online, groupKey, outcomes));
+        return once("group", groupKey, online, () -> moveToGroup(online, groupKey, outcomes));
     }
 
     private CompletableFuture<GroupTransferResult> moveToGroup(
@@ -90,7 +96,7 @@ public final class GroupTransfers {
     public CompletableFuture<GroupTransferResult> connectTogether(Collection<UUID> players, String serverName) {
         Map<UUID, PlayerOutcome> outcomes = outcomesOf(players);
         List<UUID> online = onlineOf(outcomes);
-        return once(online, () -> moveToServer(online, serverName, outcomes));
+        return once("server", serverName, online, () -> moveToServer(online, serverName, outcomes));
     }
 
     private CompletableFuture<GroupTransferResult> moveToServer(
@@ -121,25 +127,25 @@ public final class GroupTransfers {
     }
 
     private CompletableFuture<GroupTransferResult> once(
+            String kind,
+            String target,
             List<UUID> online,
             Supplier<CompletableFuture<GroupTransferResult>> move
     ) {
-        if (online.isEmpty()) {
-            return move.get();
-        }
-        UUID leader = online.get(0);
+        List<Object> key = Arrays.<Object>asList(
+                kind, target == null ? "" : target.trim().toLowerCase(Locale.ROOT), new HashSet<UUID>(online));
         CompletableFuture<GroupTransferResult> result = new CompletableFuture<GroupTransferResult>();
-        CompletableFuture<GroupTransferResult> current = running.putIfAbsent(leader, result);
+        CompletableFuture<GroupTransferResult> current = running.putIfAbsent(key, result);
         if (current != null) {
             return current;
         }
         try {
             move.get().whenComplete((done, error) -> {
-                running.remove(leader, result);
+                running.remove(key, result);
                 result.complete(done);
             });
         } catch (RuntimeException e) {
-            running.remove(leader, result);
+            running.remove(key, result);
             throw e;
         }
         return result;

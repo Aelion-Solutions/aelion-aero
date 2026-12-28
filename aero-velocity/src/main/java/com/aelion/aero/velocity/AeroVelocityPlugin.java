@@ -10,6 +10,7 @@ import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.command.AeroCommandService;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.config.AeroConfigLoader;
+import com.aelion.aero.common.control.BackendTransferHandler;
 import com.aelion.aero.common.control.ConnectionTactics;
 import com.aelion.aero.common.control.GroupTransfers;
 import com.aelion.aero.common.control.JoinQueueService;
@@ -113,6 +114,9 @@ public final class AeroVelocityPlugin {
                 bridge,
                 reservations);
         groupTransfers = new GroupTransfers(bridge, reservations, joinQueueService);
+        proxy.getChannelRegistrar().register(BackendTransferListener.CHANNEL);
+        proxy.getEventManager().register(this, new BackendTransferListener(
+                new BackendTransferHandler(() -> groupTransfers, bridge)));
         registryService.setOnAppliedListener(() -> {
             JoinQueueService q = joinQueueService;
             if (q != null) {
