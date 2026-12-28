@@ -10,7 +10,7 @@ import java.util.List;
 public final class DemoModule implements AeroModule<VelocityModuleContext> {
 
     @Override
-    public void start(VelocityModuleContext context) {
+    public void enable(VelocityModuleContext context) {
         context.onServerSwitch(move -> {
             if (move.to().equals("broken")) {
                 throw new IllegalStateException("broken");

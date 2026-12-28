@@ -10,7 +10,7 @@ import java.util.List;
 public final class DemoModule implements AeroModule<BungeeModuleContext> {
 
     @Override
-    public void start(BungeeModuleContext context) {
+    public void enable(BungeeModuleContext context) {
         context.onServerSwitch(move -> {
             if (move.to().equals("broken")) {
                 throw new IllegalStateException("broken");
