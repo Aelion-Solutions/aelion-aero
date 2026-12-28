@@ -15,7 +15,10 @@ public final class GroupTransferResult {
 
     /** Outcome for the players as a whole. */
     public enum Status {
-        /** Everyone is on {@link GroupTransferResult#server()}. */
+        /**
+         * The proxy switched everyone to {@link GroupTransferResult#server()}. They can join there a
+         * moment later, so that server may not list them yet.
+         */
         CONNECTED,
         /** A server was picked, but at least one player did not get there. */
         PARTIAL,
