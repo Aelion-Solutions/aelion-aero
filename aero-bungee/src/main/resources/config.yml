@@ -7,6 +7,7 @@ join-queue:
   max-wait-seconds: 45
   max-queue-size: 200
   actionbar-interval-ms: 1500
+  party-pass-seconds: 15
 shutdown-messages:
   enabled: true
   preserve-custom-reasons: true

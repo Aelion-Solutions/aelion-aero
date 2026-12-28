@@ -4,18 +4,23 @@ import com.aelion.aero.api.AeroFleetService;
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.api.FleetSnapshot;
+import com.aelion.aero.api.GroupTransferResult;
+import com.aelion.aero.api.ServerRole;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.control.GroupTransfers;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.FleetTransferResolver;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.security.ApiWhitelistGuard;
 import com.aelion.aero.common.util.Strings;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -38,6 +43,7 @@ final class BungeeFleetService implements AeroFleetService {
     private final Supplier<BackendRegistryService> registrySupplier;
     private final Supplier<JoinQueueService> joinQueueSupplier;
     private final Supplier<PlayerTransfers> transfersSupplier;
+    private final Supplier<GroupTransfers> groupTransfersSupplier;
     private final FleetSnapshotCache cache;
     private final ApiWhitelistGuard whitelistGuard;
     private final LocalServerState localState;
@@ -51,6 +57,7 @@ final class BungeeFleetService implements AeroFleetService {
             Supplier<BackendRegistryService> registrySupplier,
             Supplier<JoinQueueService> joinQueueSupplier,
             Supplier<PlayerTransfers> transfersSupplier,
+            Supplier<GroupTransfers> groupTransfersSupplier,
             LocalServerState localState,
             AeroIo aeroIo
     ) {
@@ -59,6 +66,7 @@ final class BungeeFleetService implements AeroFleetService {
         this.registrySupplier = registrySupplier;
         this.joinQueueSupplier = joinQueueSupplier;
         this.transfersSupplier = transfersSupplier;
+        this.groupTransfersSupplier = groupTransfersSupplier;
         this.localState = localState == null ? new LocalServerState() : localState;
         this.aeroIo = aeroIo;
         Function<AeroConfig, PanelClient> clientFactory = cfg -> {
@@ -240,6 +248,34 @@ final class BungeeFleetService implements AeroFleetService {
             return queue.enqueue(playerId, groupIdOrName).isAccepted();
         }
         return false;
+    }
+
+    @Override
+    public CompletableFuture<GroupTransferResult> transferTogether(
+            Collection<UUID> players, String groupIdOrName) {
+        whitelistGuard.checkAccess("transferTogether", false);
+        return groupTransfersSupplier.get().transferTogether(players, groupIdOrName);
+    }
+
+    @Override
+    public CompletableFuture<GroupTransferResult> connectTogether(
+            Collection<UUID> players, String proxyServerName) {
+        whitelistGuard.checkAccess("connectTogether", false);
+        return groupTransfersSupplier.get().connectTogether(players, proxyServerName);
+    }
+
+    @Override
+    public boolean leaveJoinQueue(UUID playerId) {
+        whitelistGuard.checkAccess("leaveJoinQueue", false);
+        JoinQueueService queue = joinQueueSupplier == null ? null : joinQueueSupplier.get();
+        return queue != null
+                && queue.removePlayer(playerId, JoinQueueService.RemovalReason.LEAVE_COMMAND) != null;
+    }
+
+    @Override
+    public ServerRole serverRole(String proxyServerName) {
+        whitelistGuard.checkAccess("serverRole", true);
+        return registrySupplier.get().roleOf(proxyServerName);
     }
 
     @Override

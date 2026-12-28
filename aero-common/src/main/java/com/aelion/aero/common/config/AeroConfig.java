@@ -552,12 +552,14 @@ public final class AeroConfig {
         public static final int DEFAULT_MAX_QUEUE_SIZE = 200;
         public static final int DEFAULT_MAX_PER_GROUP_SIZE = 100;
         public static final long DEFAULT_ACTIONBAR_INTERVAL_MS = 1500L;
+        public static final int DEFAULT_PARTY_PASS_SECONDS = 15;
 
         private final boolean enabled;
         private final int maxWaitSeconds;
         private final int maxQueueSize;
         private final int maxPerGroupSize;
         private final long actionbarIntervalMs;
+        private final int partyPassSeconds;
 
         public JoinQueueConfig(
                 boolean enabled,
@@ -577,12 +579,25 @@ public final class AeroConfig {
                 int maxPerGroupSize,
                 long actionbarIntervalMs
         ) {
+            this(enabled, maxWaitSeconds, maxQueueSize, maxPerGroupSize, actionbarIntervalMs,
+                    DEFAULT_PARTY_PASS_SECONDS);
+        }
+
+        public JoinQueueConfig(
+                boolean enabled,
+                int maxWaitSeconds,
+                int maxQueueSize,
+                int maxPerGroupSize,
+                long actionbarIntervalMs,
+                int partyPassSeconds
+        ) {
             this.enabled = enabled;
             this.maxWaitSeconds = maxWaitSeconds < 1 ? 1 : maxWaitSeconds;
             this.maxQueueSize = maxQueueSize < 1 ? 1 : maxQueueSize;
             int clampedGroup = maxPerGroupSize < 1 ? 1 : maxPerGroupSize;
             this.maxPerGroupSize = Math.min(clampedGroup, this.maxQueueSize);
             this.actionbarIntervalMs = actionbarIntervalMs < 250L ? 250L : actionbarIntervalMs;
+            this.partyPassSeconds = Math.max(0, partyPassSeconds);
         }
 
         public static JoinQueueConfig defaults() {
@@ -614,6 +629,11 @@ public final class AeroConfig {
             return actionbarIntervalMs;
         }
 
+        /** How long smaller queue entries may pass a party that does not fit yet. */
+        public int partyPassSeconds() {
+            return partyPassSeconds;
+        }
+
         public static JoinQueueConfig fromMap(Map<String, Object> map) {
             if (map == null) {
                 return defaults();
@@ -624,7 +644,8 @@ public final class AeroConfig {
             int maxPerGroup = intVal(map.get("max-per-group-queue-size"),
                     Math.min(DEFAULT_MAX_PER_GROUP_SIZE, maxSize < 1 ? 1 : maxSize));
             long intervalMs = longVal(map.get("actionbar-interval-ms"), DEFAULT_ACTIONBAR_INTERVAL_MS);
-            return new JoinQueueConfig(enabled, maxWait, maxSize, maxPerGroup, intervalMs);
+            int partyPass = intVal(map.get("party-pass-seconds"), DEFAULT_PARTY_PASS_SECONDS);
+            return new JoinQueueConfig(enabled, maxWait, maxSize, maxPerGroup, intervalMs, partyPass);
         }
 
         private static int intVal(Object value, int defaultValue) {

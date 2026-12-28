@@ -48,7 +48,7 @@ class BungeeShutdownMessagesTest {
         registry.apply(new BackendRegistry(Collections.singletonList(lobbyEntry)));
 
         BackendPlayerRouter router = new BackendPlayerRouter(
-                registry, null, null, new PlayerTransfers(registry, new SlotReservations()), AeroConfig::empty, Logger.getLogger("test"));
+                registry, null, null, new PlayerTransfers(registry, new SlotReservations(), () -> null), AeroConfig::empty, Logger.getLogger("test"));
 
         AtomicReference<String> sentChat = new AtomicReference<>();
         ProxiedPlayer player = stubPlayer("Alex", sentChat, null);
@@ -71,7 +71,7 @@ class BungeeShutdownMessagesTest {
         BackendRegistryService emptyRegistry = new BackendRegistryService(
                 stubProxy(Collections.emptyMap(), Collections.emptyList()), Logger.getLogger("test"));
         BackendPlayerRouter noLobbyRouter = new BackendPlayerRouter(
-                emptyRegistry, null, null, new PlayerTransfers(emptyRegistry, new SlotReservations()), AeroConfig::empty, Logger.getLogger("test"));
+                emptyRegistry, null, null, new PlayerTransfers(emptyRegistry, new SlotReservations(), () -> null), AeroConfig::empty, Logger.getLogger("test"));
 
         ServerKickEvent noLobbyEvent = new ServerKickEvent(
                 player,
@@ -123,6 +123,7 @@ class BungeeShutdownMessagesTest {
                 null,
                 Logger.getLogger("test"),
                 () -> enforceCfg,
+                () -> null,
                 () -> null,
                 () -> null,
                 () -> null,

@@ -4,11 +4,14 @@ import com.aelion.aero.api.AeroFleetService;
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
 import com.aelion.aero.api.FleetSnapshot;
+import com.aelion.aero.api.GroupTransferResult;
 import com.aelion.aero.bukkit.event.AeroFleetUpdateEvent;
 import com.aelion.aero.common.AeroIo;
 import com.aelion.aero.common.api.PanelClient;
 import com.aelion.aero.common.api.PanelHttp;
 import com.aelion.aero.common.config.AeroConfig;
+import com.aelion.aero.common.control.BackendTransferClient;
+import com.aelion.aero.common.control.BackendTransferMessage;
 import com.aelion.aero.common.fleet.FleetSnapshotCache;
 import com.aelion.aero.common.fleet.FleetTransferResolver;
 import com.aelion.aero.common.fleet.LocalServerState;
@@ -18,8 +21,10 @@ import com.aelion.aero.common.util.Strings;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -57,6 +62,7 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
     private final Supplier<BukkitReadinessGate> readinessGateSupplier;
     private final Consumer<FleetSnapshot> bukkitEventBridge;
     private final AeroFleetService publicFacade;
+    private final BackendTransferClient proxyTransfers;
 
     BukkitFleetService(
             JavaPlugin plugin,
@@ -113,6 +119,7 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
                 },
                 BukkitFleetService::resolvePluginName,
                 (message, thrown) -> logger.log(Level.WARNING, message));
+        this.proxyTransfers = new BackendTransferClient(new ProxyBridge());
         this.publicFacade = new PublicFacade(this);
     }
 
@@ -153,6 +160,8 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
         ApiWhitelistGuard.requireInternalAeroCaller("BukkitFleetService.start");
         plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
         plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, BUNGEE_CHANNEL, this);
+        plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, BackendTransferMessage.CHANNEL, this);
+        plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, BackendTransferMessage.CHANNEL);
         cache.addListener(bukkitEventBridge);
         cache.start(aeroIo);
     }
@@ -161,8 +170,11 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
         ApiWhitelistGuard.requireInternalAeroCaller("BukkitFleetService.stop");
         cache.removeListener(bukkitEventBridge);
         cache.stop();
+        proxyTransfers.close();
         plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
         plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, BUNGEE_CHANNEL, this);
+        plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, BackendTransferMessage.CHANNEL, this);
+        plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, BackendTransferMessage.CHANNEL);
     }
 
     FleetSnapshotCache cache() {
@@ -449,7 +461,49 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
 
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] message) {
-        // Outgoing Connect only; ignore replies.
+        // Replies on the BungeeCord channel are not needed, Aero only sends Connect there.
+        if (BackendTransferMessage.CHANNEL.equals(channel)) {
+            proxyTransfers.onMessage(message);
+        }
+    }
+
+    @Override
+    public CompletableFuture<GroupTransferResult> transferTogether(
+            Collection<UUID> players, String groupIdOrName) {
+        whitelistGuard.checkAccess("transferTogether", false);
+        return proxyTransfers.request(BackendTransferMessage.Kind.GROUP, players, groupIdOrName);
+    }
+
+    @Override
+    public CompletableFuture<GroupTransferResult> connectTogether(
+            Collection<UUID> players, String proxyServerName) {
+        whitelistGuard.checkAccess("connectTogether", false);
+        return proxyTransfers.request(BackendTransferMessage.Kind.SERVER, players, proxyServerName);
+    }
+
+    private final class ProxyBridge implements BackendTransferClient.Bridge {
+        @Override
+        public boolean isPlayerHere(UUID playerId) {
+            Player player = Bukkit.getPlayer(playerId);
+            return player != null && player.isOnline();
+        }
+
+        @Override
+        public boolean send(UUID carrier, byte[] message) {
+            Player player = Bukkit.getPlayer(carrier);
+            // Aero proxies register the channel on every backend connection.
+            if (!plugin.isEnabled() || player == null
+                    || !player.getListeningPluginChannels().contains(BackendTransferMessage.CHANNEL)) {
+                return false;
+            }
+            player.sendPluginMessage(plugin, BackendTransferMessage.CHANNEL, message);
+            return true;
+        }
+
+        @Override
+        public void runLater(long seconds, Runnable task) {
+            Bukkit.getScheduler().runTaskLater(plugin, task, seconds * 20L);
+        }
     }
 
     /**
@@ -501,6 +555,18 @@ final class BukkitFleetService implements AeroFleetService, PluginMessageListene
         @Override
         public boolean transferToGroup(UUID playerId, String groupIdOrName) {
             return delegate.transferToGroup(playerId, groupIdOrName);
+        }
+
+        @Override
+        public CompletableFuture<GroupTransferResult> transferTogether(
+                Collection<UUID> players, String groupIdOrName) {
+            return delegate.transferTogether(players, groupIdOrName);
+        }
+
+        @Override
+        public CompletableFuture<GroupTransferResult> connectTogether(
+                Collection<UUID> players, String proxyServerName) {
+            return delegate.connectTogether(players, proxyServerName);
         }
 
         @Override

@@ -1,6 +1,7 @@
 package com.aelion.aero.velocity;
 
 import com.aelion.aero.api.FleetGroupSnapshot;
+import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.SlotReservations;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
@@ -9,6 +10,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Sends players to backends and holds their slot until they arrive or fail to connect.
@@ -17,10 +19,16 @@ final class PlayerTransfers {
 
     private final BackendRegistryService registry;
     private final SlotReservations reservations;
+    private final Supplier<JoinQueueService> joinQueueSupplier;
 
-    PlayerTransfers(BackendRegistryService registry, SlotReservations reservations) {
+    PlayerTransfers(
+            BackendRegistryService registry,
+            SlotReservations reservations,
+            Supplier<JoinQueueService> joinQueueSupplier
+    ) {
         this.registry = registry;
         this.reservations = reservations;
+        this.joinQueueSupplier = joinQueueSupplier;
     }
 
     /** Send the player to a server the caller already chose, even if it is full. */
@@ -32,9 +40,13 @@ final class PlayerTransfers {
     /**
      * Send the player to a joinable member of the group.
      *
-     * @return {@code false} if no member has a free slot
+     * @return {@code false} if no member has a free slot, or free slots are kept for a queued party
      */
     boolean connectToGroup(Player player, String groupKey, List<FleetGroupSnapshot> fleetGroups) {
+        JoinQueueService queue = joinQueueSupplier.get();
+        if (queue != null && queue.holdsSlotsForParty(groupKey)) {
+            return false;
+        }
         AtomicReference<RegisteredServer> target = new AtomicReference<>();
         reservations.reserve(Collections.singleton(player.getUniqueId()), held -> {
             Optional<RegisteredServer> picked = registry.resolveJoinableGroupTarget(

@@ -2,6 +2,7 @@ package com.aelion.aero.bungee;
 
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
+import com.aelion.aero.api.ServerRole;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ConnectionTactics;
@@ -189,6 +190,16 @@ final class BackendRegistryService {
                 candidate.role());
     }
 
+    ServerRole roleOf(String serverName) {
+        String wanted = sanitizeName(serverName);
+        for (BackendEntry entry : lastApplied.get().validBackends()) {
+            if (sanitizeName(entry.getName()).equals(wanted)) {
+                return ServerRole.valueOf(entry.getRole().name());
+            }
+        }
+        return ServerRole.UNKNOWN;
+    }
+
     private boolean wasFullWhenPushed(String serverName) {
         for (BackendEntry entry : lastApplied.get().validBackends()) {
             if (sanitizeName(entry.getName()).equals(sanitizeName(serverName))) {
@@ -196,6 +207,57 @@ final class BackendRegistryService {
             }
         }
         return false;
+    }
+
+    /**
+     * Player limit of the biggest registered backend in {@code groupKey}, or {@code 0} if there is
+     * none or one of them has no known limit.
+     */
+    int largestServerInGroup(String groupKey, List<FleetGroupSnapshot> fleetGroups) {
+        Set<String> members = new HashSet<>();
+        for (ConnectionTactics.Candidate c : membersOfGroup(groupKey, Collections.emptyMap(), fleetGroups)) {
+            members.add(sanitizeName(c.name()));
+        }
+        int largest = 0;
+        for (BackendEntry entry : lastApplied.get().validBackends()) {
+            if (members.contains(sanitizeName(entry.getName()))) {
+                if (entry.getMaxPlayers() <= 0) {
+                    return 0;
+                }
+                largest = Math.max(largest, entry.getMaxPlayers());
+            }
+        }
+        return largest;
+    }
+
+    /**
+     * Registered backend by name with {@code virtualAdded} overlaid on its player count, or
+     * {@code null}. Draining backends are not joinable.
+     */
+    ConnectionTactics.Candidate findCandidate(
+            String serverName,
+            Map<String, Integer> virtualAdded,
+            List<FleetGroupSnapshot> fleetGroups
+    ) {
+        String wanted = sanitizeName(serverName);
+        for (ConnectionTactics.Candidate c : registeredCandidates(virtualAdded)) {
+            if (sanitizeName(c.name()).equals(wanted)) {
+                return drainingBackends.contains(wanted) ? c : withPanelState(c, panelServer(wanted, fleetGroups));
+            }
+        }
+        return null;
+    }
+
+    private static FleetServerSnapshot panelServer(String sanitizedName, List<FleetGroupSnapshot> fleetGroups) {
+        for (FleetGroupSnapshot group : fleetGroups) {
+            for (FleetServerSnapshot member : group.members()) {
+                String proxyName = Strings.isNotBlank(member.proxyName()) ? member.proxyName() : member.name();
+                if (sanitizeName(proxyName).equals(sanitizedName)) {
+                    return member;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -329,7 +391,11 @@ final class BackendRegistryService {
     }
 
     List<ConnectionTactics.Candidate> registeredCandidates() {
-        List<ConnectionTactics.Candidate> fromRegistry = buildRegisteredCandidates(reservations.counts());
+        return registeredCandidates(reservations.counts());
+    }
+
+    private List<ConnectionTactics.Candidate> registeredCandidates(Map<String, Integer> virtualAdded) {
+        List<ConnectionTactics.Candidate> fromRegistry = buildRegisteredCandidates(virtualAdded);
         Set<String> seen = new HashSet<>();
         List<ConnectionTactics.Candidate> out = new ArrayList<>();
         for (ConnectionTactics.Candidate c : fromRegistry) {
