@@ -1,6 +1,8 @@
 package com.aelion.aero.common.security;
 
 import com.aelion.aero.common.config.AeroConfig.ApiWhitelistConfig;
+import com.aelion.aero.common.module.ModuleCaller;
+import com.aelion.aero.common.module.ModuleClassLoader;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -62,8 +64,18 @@ public final class ApiWhitelistGuard {
         if (readOnly && cfg.allowReadWithoutWhitelist()) {
             return;
         }
+        ModuleClassLoader module = ModuleCaller.current();
+        boolean moduleAllowed = module != null && isAllowedModule(cfg, module);
         CallerChain chain = resolveCallerChain();
+        if (module != null && !moduleAllowed && !containsModule(chain, module)) {
+            // None of the module's classes are on the stack, so allowed-packages cannot match either.
+            enforceDenied(cfg, methodName, null, module.callerNames().get(0));
+            return;
+        }
         if (chain.callers.isEmpty()) {
+            if (moduleAllowed) {
+                return;
+            }
             // Fail closed on empty / plumbing-only / unresolvable stacks.
             enforce(cfg, methodName, null, null);
             return;
@@ -74,6 +86,9 @@ public final class ApiWhitelistGuard {
                 continue;
             }
             sawExternal = true;
+            if (moduleAllowed && isPartOf(module, frame)) {
+                continue;
+            }
             String pluginName = resolvePluginName(frame.callerClass);
             if (!isAllowedExternalCaller(cfg, frame.callerClass, frame.className, pluginName)) {
                 enforceDenied(cfg, methodName, frame.className, pluginName);
@@ -159,6 +174,9 @@ public final class ApiWhitelistGuard {
         if (callerClass == null || pluginNameResolver == null) {
             return null;
         }
+        if (callerClass.getClassLoader() instanceof ModuleClassLoader) {
+            return ((ModuleClassLoader) callerClass.getClassLoader()).callerNames().get(0);
+        }
         try {
             return pluginNameResolver.apply(callerClass);
         } catch (Throwable ignored) {
@@ -177,7 +195,40 @@ public final class ApiWhitelistGuard {
                 && (callerClass == null || callerClass.getClassLoader() != AERO_CLASS_LOADER)) {
             return false;
         }
+        if (callerClass != null && callerClass.getClassLoader() instanceof ModuleClassLoader) {
+            for (String name : ((ModuleClassLoader) callerClass.getClassLoader()).callerNames()) {
+                if (cfg.isAllowed(name, className)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         return cfg.isAllowed(pluginName, className);
+    }
+
+    private static boolean isAllowedModule(ApiWhitelistConfig cfg, ModuleClassLoader module) {
+        for (String name : module.callerNames()) {
+            if (cfg.isAllowed(name, null)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsModule(CallerChain chain, ModuleClassLoader module) {
+        for (CallerFrame frame : chain.callers) {
+            if (isPartOf(module, frame)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Java 8 stack traces have no class, only a name, so look it up in the module's JAR. */
+    private static boolean isPartOf(ModuleClassLoader module, CallerFrame frame) {
+        return frame.callerClass == null
+                ? module.contains(frame.className)
+                : frame.callerClass.getClassLoader() == module;
     }
 
     private void enforce(ApiWhitelistConfig cfg, String methodName, String className, String pluginName) {

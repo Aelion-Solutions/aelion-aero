@@ -26,6 +26,7 @@ public final class AeroConfig {
     private final JoinQueueConfig joinQueue;
     private final ShutdownMessagesConfig shutdownMessages;
     private final ReadinessGateConfig readinessGate;
+    private final List<String> localModules;
 
     public AeroConfig(String panelUrl, String serverId, String token, ControlConfig control) {
         this(
@@ -133,6 +134,31 @@ public final class AeroConfig {
             ShutdownMessagesConfig shutdownMessages,
             ReadinessGateConfig readinessGate
     ) {
+        this(
+                panelUrl,
+                serverId,
+                token,
+                panelInsecureSsl,
+                control,
+                apiWhitelist,
+                joinQueue,
+                shutdownMessages,
+                readinessGate,
+                Collections.<String>emptyList());
+    }
+
+    private AeroConfig(
+            String panelUrl,
+            String serverId,
+            String token,
+            boolean panelInsecureSsl,
+            ControlConfig control,
+            ApiWhitelistConfig apiWhitelist,
+            JoinQueueConfig joinQueue,
+            ShutdownMessagesConfig shutdownMessages,
+            ReadinessGateConfig readinessGate,
+            List<String> localModules
+    ) {
         this.panelUrl = panelUrl == null ? "" : panelUrl.trim();
         this.serverId = serverId == null ? "" : serverId.trim();
         this.token = token == null ? "" : token.trim();
@@ -142,6 +168,7 @@ public final class AeroConfig {
         this.joinQueue = joinQueue == null ? JoinQueueConfig.defaults() : joinQueue;
         this.shutdownMessages = shutdownMessages == null ? ShutdownMessagesConfig.defaults() : shutdownMessages;
         this.readinessGate = readinessGate == null ? ReadinessGateConfig.defaults() : readinessGate;
+        this.localModules = Collections.unmodifiableList(new ArrayList<String>(localModules));
     }
 
     public static AeroConfig empty() {
@@ -212,6 +239,25 @@ public final class AeroConfig {
         return readinessGate;
     }
 
+    /** Module ids from {@code modules.local}, loaded for development without {@code modules.json}. */
+    public List<String> localModules() {
+        return localModules;
+    }
+
+    AeroConfig withLocalModules(List<String> nextLocalModules) {
+        return new AeroConfig(
+                panelUrl,
+                serverId,
+                token,
+                panelInsecureSsl,
+                control,
+                apiWhitelist,
+                joinQueue,
+                shutdownMessages,
+                readinessGate,
+                nextLocalModules);
+    }
+
     public AeroConfig withReadinessGate(ReadinessGateConfig nextReadinessGate) {
         return new AeroConfig(
                 panelUrl,
@@ -222,7 +268,8 @@ public final class AeroConfig {
                 apiWhitelist,
                 joinQueue,
                 shutdownMessages,
-                nextReadinessGate);
+                nextReadinessGate,
+                localModules);
     }
 
     public boolean isPanelConfigured() {
@@ -282,6 +329,11 @@ public final class AeroConfig {
         if (rgMap != null) {
             readinessGate = ReadinessGateConfig.fromMap(rgMap);
         }
+        List<String> localModules = Collections.emptyList();
+        Object modulesObj = root.get("modules");
+        if (modulesObj instanceof Map) {
+            localModules = ApiWhitelistConfig.stringList(((Map<String, Object>) modulesObj).get("local"));
+        }
         return new AeroConfig(
                 panelUrl,
                 serverId,
@@ -291,7 +343,8 @@ public final class AeroConfig {
                 apiWhitelist,
                 joinQueue,
                 shutdownMessages,
-                readinessGate);
+                readinessGate,
+                localModules);
     }
 
     private static String stringVal(Object value) {

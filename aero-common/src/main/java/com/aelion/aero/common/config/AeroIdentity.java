@@ -16,6 +16,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -215,7 +216,8 @@ public final class AeroIdentity {
                 baseWhitelist,
                 baseJoinQueue,
                 baseShutdownMessages,
-                mergedReadiness);
+                mergedReadiness)
+                .withLocalModules(base == null ? Collections.<String>emptyList() : base.localModules());
     }
 
     public Map<String, Object> readinessGate() {
