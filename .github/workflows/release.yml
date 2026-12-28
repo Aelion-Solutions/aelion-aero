@@ -221,6 +221,6 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          AELION_MAVEN_USER: ${{ secrets.MVN_USER }}
-          AELION_MAVEN_TOKEN: ${{ secrets.MVN_TOKEN }}
+          MVN_USER: ${{ secrets.MVN_USER }}
+          MVN_TOKEN: ${{ secrets.MVN_TOKEN }}
         run: bash ./gradlew :aero-api:publish --no-daemon -Pversion="$VERSION"
