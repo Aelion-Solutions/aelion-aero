@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Logger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import net.md_5.bungee.api.CommandSender;
@@ -94,9 +95,17 @@ class BungeeContextTest {
                 // Only its name matters.
             }
         });
-        PluginDescription description = new PluginDescription();
-        description.setName("AelionAero");
-        Plugin plugin = new Plugin(proxy, description) { };
+        Plugin plugin = new Plugin(proxy, new PluginDescription()) {
+            @Override
+            public ProxyServer getProxy() {
+                return proxy;
+            }
+
+            @Override
+            public Logger getLogger() {
+                return proxy.getLogger();
+            }
+        };
         modules = new ModuleManager(aero, List.of("demo"), new BungeeModulePlatform(plugin, reservations));
         modules.start(null);
         assertNull(modules.report().modules().get(0).getReason());
