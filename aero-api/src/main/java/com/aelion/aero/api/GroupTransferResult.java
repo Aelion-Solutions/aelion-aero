@@ -15,7 +15,10 @@ public final class GroupTransferResult {
 
     /** Outcome for the players as a whole. */
     public enum Status {
-        /** Everyone is on {@link GroupTransferResult#server()}. */
+        /**
+         * The proxy switched everyone to {@link GroupTransferResult#server()}. They can join there a
+         * moment later, so that server may not list them yet.
+         */
         CONNECTED,
         /** A server was picked, but at least one player did not get there. */
         PARTIAL,
@@ -25,6 +28,11 @@ public final class GroupTransferResult {
         TOO_LARGE,
         /** Nobody was moved: the target is unknown, full or closed, and queueing was not possible. */
         NO_CAPACITY,
+        /**
+         * The proxy took the request but did not answer in time. Players may still be on their way,
+         * so do not move them another way.
+         */
+        UNCONFIRMED,
         /** This Aero implementation cannot move players together. */
         UNSUPPORTED
     }

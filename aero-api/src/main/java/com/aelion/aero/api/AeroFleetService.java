@@ -128,9 +128,13 @@ public interface AeroFleetService {
      * when that player leaves the queue, everyone does. The future then completes with
      * {@code QUEUED} right away. A player who fails to connect does not bring the others back.
      *
-     * <p>Only proxies can do this. Other implementations return {@code UNSUPPORTED}.
+     * <p>On a backend, Aero asks the proxy to do this and only players on this backend are moved. If
+     * the proxy cannot answer because nobody is left here, players who are gone count as connected
+     * and {@link GroupTransferResult#server()} is {@code null}. If it takes too long, the status is
+     * {@code UNCONFIRMED}. Without a proxy that runs a matching Aero version it is
+     * {@code UNSUPPORTED}.
      *
-     * @param players       players connected to this proxy, leader first
+     * @param players       players to move, leader first
      * @param groupIdOrName panel group id or display name
      * @return future with the outcome; it never completes exceptionally and may complete on a
      *         network thread
@@ -147,9 +151,13 @@ public interface AeroFleetService {
      * <p>Never queues and never picks another server. Players who are already there count as
      * connected and need no extra slot.
      *
-     * <p>Only proxies can do this. Other implementations return {@code UNSUPPORTED}.
+     * <p>On a backend, Aero asks the proxy to do this and only players on this backend are moved. If
+     * the proxy cannot answer because nobody is left here, players who are gone count as connected
+     * and {@link GroupTransferResult#server()} is {@code null}. If it takes too long, the status is
+     * {@code UNCONFIRMED}. Without a proxy that runs a matching Aero version it is
+     * {@code UNSUPPORTED}.
      *
-     * @param players         players connected to this proxy
+     * @param players         players to move
      * @param proxyServerName server name as known to the proxy
      * @return future with the outcome; it never completes exceptionally and may complete on a
      *         network thread
@@ -158,6 +166,28 @@ public interface AeroFleetService {
             Collection<UUID> players, String proxyServerName) {
         return CompletableFuture.completedFuture(GroupTransferResult.of(
                 GroupTransferResult.Status.UNSUPPORTED, players, GroupTransferResult.PlayerOutcome.NOT_MOVED));
+    }
+
+    /**
+     * Take a player out of the join queue. If they lead players who were queued together, all of them
+     * leave; otherwise the others keep their place. Only proxies have a queue.
+     *
+     * @param playerId player to remove
+     * @return {@code true} if the player was queued
+     */
+    default boolean leaveJoinQueue(UUID playerId) {
+        return false;
+    }
+
+    /**
+     * What the panel uses a server for. Only proxies know this; backends return {@code UNKNOWN}.
+     * A server that is not running is reported as {@code BACKEND}, whatever it is used for.
+     *
+     * @param proxyServerName server name as known to the proxy
+     * @return role, never {@code null}
+     */
+    default ServerRole serverRole(String proxyServerName) {
+        return ServerRole.UNKNOWN;
     }
 
     /**

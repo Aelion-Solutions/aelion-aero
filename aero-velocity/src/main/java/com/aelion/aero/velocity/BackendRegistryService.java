@@ -2,6 +2,7 @@ package com.aelion.aero.velocity;
 
 import com.aelion.aero.api.FleetGroupSnapshot;
 import com.aelion.aero.api.FleetServerSnapshot;
+import com.aelion.aero.api.ServerRole;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ConnectionTactics;
@@ -195,6 +196,16 @@ final class BackendRegistryService {
                 candidate.currentPlayers() < maxPlayers,
                 true,
                 candidate.role());
+    }
+
+    ServerRole roleOf(String serverName) {
+        String wanted = sanitizeName(serverName);
+        for (BackendEntry entry : lastApplied.get().validBackends()) {
+            if (sanitizeName(entry.getName()).equals(wanted)) {
+                return ServerRole.valueOf(entry.getRole().name());
+            }
+        }
+        return ServerRole.UNKNOWN;
     }
 
     private boolean wasFullWhenPushed(String serverName) {
