@@ -183,6 +183,7 @@ class VelocityShutdownMessagesTest {
                 () -> null,
                 () -> null,
                 () -> null,
+                () -> null,
                 new LocalServerState(),
                 null);
 

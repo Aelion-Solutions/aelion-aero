@@ -6,6 +6,7 @@ import com.aelion.aero.common.control.BackendKickFallbackPolicy;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.control.ShutdownMessagePolicy;
+import com.aelion.aero.common.control.SlotReservations;
 import com.velocitypowered.api.event.ResultedEvent;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
@@ -14,6 +15,7 @@ import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.event.player.PlayerChooseInitialServerEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
+import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import java.util.Optional;
@@ -47,6 +49,7 @@ final class BackendPlayerRouter {
     private final BackendRegistryService registryService;
     private final PlayerSessionTracker sessionTracker;
     private final JoinQueueService joinQueueService;
+    private final SlotReservations reservations;
     private final Supplier<AeroConfig> configSupplier;
     private final Logger logger;
 
@@ -56,19 +59,21 @@ final class BackendPlayerRouter {
             JoinQueueService joinQueueService,
             Logger logger
     ) {
-        this(registryService, sessionTracker, joinQueueService, AeroConfig::empty, logger);
+        this(registryService, sessionTracker, joinQueueService, new SlotReservations(), AeroConfig::empty, logger);
     }
 
     BackendPlayerRouter(
             BackendRegistryService registryService,
             PlayerSessionTracker sessionTracker,
             JoinQueueService joinQueueService,
+            SlotReservations reservations,
             Supplier<AeroConfig> configSupplier,
             Logger logger
     ) {
         this.registryService = registryService;
         this.sessionTracker = sessionTracker;
         this.joinQueueService = joinQueueService;
+        this.reservations = reservations;
         this.configSupplier = configSupplier == null ? AeroConfig::empty : configSupplier;
         this.logger = logger;
     }
@@ -97,6 +102,7 @@ final class BackendPlayerRouter {
         if (sessionTracker != null) {
             sessionTracker.onDisconnect(uuid);
         }
+        reservations.release(uuid);
         if (joinQueueService != null) {
             joinQueueService.removePlayer(uuid, JoinQueueService.RemovalReason.DISCONNECT);
         }
@@ -108,10 +114,19 @@ final class BackendPlayerRouter {
             return;
         }
         UUID uuid = event.getPlayer().getUniqueId();
-        joinQueueService.releaseInFlightReservation(uuid);
         if (event.getPreviousServer().isPresent()) {
             joinQueueService.removePlayer(uuid, JoinQueueService.RemovalReason.SERVER_SWITCH);
         }
+    }
+
+    /**
+     * Frees the held slot only once the backend lists the player, so the slot is never uncounted
+     * between the two.
+     */
+    @Subscribe
+    public void onServerPostConnect(ServerPostConnectEvent event) {
+        event.getPlayer().getCurrentServer().ifPresent(current ->
+                reservations.release(event.getPlayer().getUniqueId(), current.getServerInfo().getName()));
     }
 
     @Subscribe(priority = EARLY_PRIORITY)

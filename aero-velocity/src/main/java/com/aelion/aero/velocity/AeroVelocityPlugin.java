@@ -12,6 +12,7 @@ import com.aelion.aero.common.config.AeroConfigLoader;
 import com.aelion.aero.common.control.ConnectionTactics;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
+import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.util.Strings;
@@ -65,6 +66,7 @@ public final class AeroVelocityPlugin {
     private volatile PlayerSessionTracker sessionTracker;
     private volatile VelocityBroadcastDispatcher broadcastDispatcher;
     private volatile JoinQueueService joinQueueService;
+    private volatile PlayerTransfers transfers;
     private ScheduledTask joinQueueTickTask;
     private BackendRegistryService registryService;
     private ControlHttpServer controlHttpServer;
@@ -92,10 +94,13 @@ public final class AeroVelocityPlugin {
             sessionTracker.ensureConnected(player.getUniqueId());
         }
         broadcastDispatcher = new VelocityBroadcastDispatcher(proxy);
-        registryService = new BackendRegistryService(proxy, logger);
+        SlotReservations reservations = new SlotReservations();
+        registryService = new BackendRegistryService(proxy, logger, reservations);
+        transfers = new PlayerTransfers(registryService, reservations);
         joinQueueService = new JoinQueueService(
                 () -> aeroConfig.joinQueue(),
-                new VelocityJoinQueueBridge());
+                new VelocityJoinQueueBridge(),
+                reservations);
         registryService.setOnAppliedListener(() -> {
             JoinQueueService q = joinQueueService;
             if (q != null) {
@@ -109,6 +114,7 @@ public final class AeroVelocityPlugin {
                 () -> panelHttp,
                 () -> registryService,
                 () -> joinQueueService,
+                () -> transfers,
                 localState,
                 aeroIo);
         notifyService = new FleetNotifyService(this::aeroConfig, this::deliverNotify);
@@ -131,7 +137,8 @@ public final class AeroVelocityPlugin {
         }).delay(500L, TimeUnit.MILLISECONDS).repeat(500L, TimeUnit.MILLISECONDS).schedule();
         proxy.getEventManager().register(
                 this,
-                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, this::aeroConfig, logger));
+                new BackendPlayerRouter(
+                        registryService, sessionTracker, joinQueueService, reservations, this::aeroConfig, logger));
         AeroVelocityCommand.register(this);
         logger.info("{} enabled on {}", AeroConstants.NAME, proxy.getVersion().getName());
     }
@@ -232,6 +239,10 @@ public final class AeroVelocityPlugin {
         return joinQueueService;
     }
 
+    PlayerTransfers transfers() {
+        return transfers;
+    }
+
     private final class VelocityJoinQueueBridge implements JoinQueueService.Bridge {
         private final LegacyComponentSerializer legacy = LegacyComponentSerializer.legacySection();
 
@@ -253,7 +264,7 @@ public final class AeroVelocityPlugin {
             if (target.isEmpty()) {
                 return false;
             }
-            player.get().createConnectionRequest(target.get()).fireAndForget();
+            transfers.connect(player.get(), target.get());
             return true;
         }
 

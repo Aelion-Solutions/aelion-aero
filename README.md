@@ -130,6 +130,8 @@ join-queue:
 
 Players can inspect or exit their queue with `/ae queue status` and `/ae queue leave`.
 
+Every Aero transfer (queue, `/ae transfer`, `/ae send`, drain, control API and plugin API) holds a slot on its target until the player arrives or fails to connect, so transfers at the same moment cannot share the last free slot.
+
 ### Graceful Drain & Maintenance
 
 Graceful drain marks a backend or proxy unjoinable, fires `AeroDrainEvent`, broadcasts countdown titles/chat notices, evacuates online players to a target group (or fallback lobby), and optionally shuts down once empty. Trigger drain from the Panel, `aecli`, or in-game with `/ae drain` / `/aes drain`.

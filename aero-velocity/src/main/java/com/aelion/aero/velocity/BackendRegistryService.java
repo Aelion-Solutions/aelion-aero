@@ -6,6 +6,7 @@ import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ConnectionTactics;
 import com.aelion.aero.common.control.ControlHttpUtil;
+import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.util.Strings;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
@@ -49,6 +50,7 @@ final class BackendRegistryService {
 
     private final ProxyServer proxy;
     private final Logger logger;
+    private final SlotReservations reservations;
     private final AtomicReference<BackendRegistry> lastApplied =
             new AtomicReference<>(new BackendRegistry());
     private final ConnectionTactics.RoundRobinState roundRobin = new ConnectionTactics.RoundRobinState();
@@ -58,6 +60,11 @@ final class BackendRegistryService {
     private volatile Runnable onAppliedListener;
 
     BackendRegistryService(ProxyServer proxy, Logger logger) {
+        this(proxy, logger, new SlotReservations());
+    }
+
+    BackendRegistryService(ProxyServer proxy, Logger logger, SlotReservations reservations) {
+        this.reservations = reservations;
         this.proxy = proxy;
         this.logger = logger;
     }
@@ -114,11 +121,10 @@ final class BackendRegistryService {
     }
 
     /**
-     * Return registered, non-draining, truly joinable candidates belonging to {@code groupKey}
-     * (matched by {@code groupId} or fleet group {@code name}/{@code id}), with {@code virtualAdded}
-     * overlaid on live player counts.
+     * Return registered backends belonging to {@code groupKey} (matched by {@code groupId} or fleet
+     * group {@code name}/{@code id}), with {@code virtualAdded} overlaid on live player counts.
      */
-    List<ConnectionTactics.Candidate> joinableCandidatesForGroup(
+    private List<ConnectionTactics.Candidate> membersOfGroup(
             String groupKey,
             Map<String, Integer> virtualAdded,
             List<FleetGroupSnapshot> fleetGroups
@@ -154,17 +160,37 @@ final class BackendRegistryService {
                 }
             }
         }
-        List<ConnectionTactics.Candidate> all = buildRegisteredCandidates(virtualAdded);
-        List<ConnectionTactics.Candidate> joinable = new ArrayList<>();
-        for (ConnectionTactics.Candidate c : all) {
-            String name = sanitizeName(c.name());
-            if (name.isEmpty() || drainingBackends.contains(name)) {
-                continue;
-            }
+        List<ConnectionTactics.Candidate> members = new ArrayList<>();
+        for (ConnectionTactics.Candidate c : buildRegisteredCandidates(virtualAdded)) {
             boolean groupMatches = (Strings.isNotBlank(c.groupId())
                     && matchedGroupIds.contains(c.groupId().trim().toLowerCase(Locale.ROOT)))
-                    || matchedServerNames.contains(name);
-            if (!groupMatches) {
+                    || matchedServerNames.contains(sanitizeName(c.name()));
+            if (groupMatches) {
+                members.add(c);
+            }
+        }
+        return members;
+    }
+
+    /**
+     * Whether any registered backend belongs to {@code groupKey}, joinable or not.
+     */
+    boolean servesGroup(String groupKey, List<FleetGroupSnapshot> fleetGroups) {
+        return !membersOfGroup(groupKey, Collections.emptyMap(), fleetGroups).isEmpty();
+    }
+
+    /**
+     * Return registered, non-draining, truly joinable candidates belonging to {@code groupKey},
+     * with {@code virtualAdded} overlaid on live player counts.
+     */
+    List<ConnectionTactics.Candidate> joinableCandidatesForGroup(
+            String groupKey,
+            Map<String, Integer> virtualAdded,
+            List<FleetGroupSnapshot> fleetGroups
+    ) {
+        List<ConnectionTactics.Candidate> joinable = new ArrayList<>();
+        for (ConnectionTactics.Candidate c : membersOfGroup(groupKey, virtualAdded, fleetGroups)) {
+            if (drainingBackends.contains(sanitizeName(c.name()))) {
                 continue;
             }
             boolean isJoinable = !c.hasJoinable() || c.joinable();
@@ -262,7 +288,7 @@ final class BackendRegistryService {
         Set<String> excluded = Strings.isBlank(excludeName)
                 ? Collections.emptySet()
                 : Collections.singleton(sanitizeName(excludeName));
-        return resolveInitialServer(excluded, Collections.emptyMap());
+        return resolveInitialServer(excluded, reservations.counts());
     }
 
     Optional<RegisteredServer> resolveInitialServer(
@@ -284,7 +310,7 @@ final class BackendRegistryService {
     }
 
     List<ConnectionTactics.Candidate> registeredCandidates() {
-        List<ConnectionTactics.Candidate> fromRegistry = buildRegisteredCandidates(Collections.emptyMap());
+        List<ConnectionTactics.Candidate> fromRegistry = buildRegisteredCandidates(reservations.counts());
         Set<String> seen = new HashSet<>();
         List<ConnectionTactics.Candidate> out = new ArrayList<>();
         for (ConnectionTactics.Candidate c : fromRegistry) {
@@ -434,7 +460,7 @@ final class BackendRegistryService {
             }
 
             // Exclude ALL toRemove servers before choosing evacuation targets, and spread load per player.
-            Map<String, Integer> virtualAdded = new HashMap<>();
+            Map<String, Integer> virtualAdded = new HashMap<>(reservations.counts());
             for (RegisteredServer server : toRemove) {
                 String name = sanitizeName(server.getServerInfo().getName());
                 evacuatePlayers(server, name, removingNames, virtualAdded, null, null, NO_LOBBY_DISCONNECT);
@@ -477,7 +503,7 @@ final class BackendRegistryService {
                 : Component.text(kickReason, NamedTextColor.RED);
         Set<String> excluded = new HashSet<>(normalizeExcludes(extraExcludes));
         excluded.add(sanitized);
-        Map<String, Integer> virtualAdded = new HashMap<>();
+        Map<String, Integer> virtualAdded = new HashMap<>(reservations.counts());
         return evacuatePlayers(
                 leavingOpt.get(),
                 sanitized,
@@ -512,8 +538,10 @@ final class BackendRegistryService {
                 virtualAdded.merge(destName, 1, Integer::sum);
                 moved++;
                 player.sendMessage(SERVER_OFFLINE_MOVE);
+                reservations.reserve(player.getUniqueId(), destName);
                 player.createConnectionRequest(dest).connectWithIndication().whenComplete((ok, error) -> {
                     if (error != null || !Boolean.TRUE.equals(ok)) {
+                        reservations.release(player.getUniqueId(), destName);
                         player.disconnect(disconnectMsg);
                     }
                 });

@@ -6,6 +6,7 @@ import com.aelion.aero.common.control.BackendKickFallbackPolicy;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
 import com.aelion.aero.common.control.ShutdownMessagePolicy;
+import com.aelion.aero.common.control.SlotReservations;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -38,6 +39,7 @@ final class BackendPlayerRouter implements Listener {
     private final BackendRegistryService registryService;
     private final PlayerSessionTracker sessionTracker;
     private final JoinQueueService joinQueueService;
+    private final SlotReservations reservations;
     private final Supplier<AeroConfig> configSupplier;
     private final Logger logger;
 
@@ -47,19 +49,21 @@ final class BackendPlayerRouter implements Listener {
             JoinQueueService joinQueueService,
             Logger logger
     ) {
-        this(registryService, sessionTracker, joinQueueService, AeroConfig::empty, logger);
+        this(registryService, sessionTracker, joinQueueService, new SlotReservations(), AeroConfig::empty, logger);
     }
 
     BackendPlayerRouter(
             BackendRegistryService registryService,
             PlayerSessionTracker sessionTracker,
             JoinQueueService joinQueueService,
+            SlotReservations reservations,
             Supplier<AeroConfig> configSupplier,
             Logger logger
     ) {
         this.registryService = registryService;
         this.sessionTracker = sessionTracker;
         this.joinQueueService = joinQueueService;
+        this.reservations = reservations;
         this.configSupplier = configSupplier == null ? AeroConfig::empty : configSupplier;
         this.logger = logger;
     }
@@ -93,6 +97,7 @@ final class BackendPlayerRouter implements Listener {
         if (sessionTracker != null) {
             sessionTracker.onDisconnect(uuid);
         }
+        reservations.release(uuid);
         if (joinQueueService != null) {
             joinQueueService.removePlayer(uuid, JoinQueueService.RemovalReason.DISCONNECT);
         }
@@ -100,11 +105,16 @@ final class BackendPlayerRouter implements Listener {
 
     @EventHandler
     public void onServerSwitch(ServerSwitchEvent event) {
-        if (joinQueueService == null || event.getPlayer() == null) {
+        if (event.getPlayer() == null) {
             return;
         }
         UUID uuid = event.getPlayer().getUniqueId();
-        joinQueueService.releaseInFlightReservation(uuid);
+        if (event.getPlayer().getServer() != null) {
+            reservations.release(uuid, event.getPlayer().getServer().getInfo().getName());
+        }
+        if (joinQueueService == null) {
+            return;
+        }
         if (event.getFrom() != null) {
             joinQueueService.removePlayer(uuid, JoinQueueService.RemovalReason.SERVER_SWITCH);
         }
@@ -167,6 +177,9 @@ final class BackendPlayerRouter implements Listener {
 
     @EventHandler
     public void onServerKick(ServerKickEvent event) {
+        if (event.getKickedFrom() != null) {
+            reservations.release(event.getPlayer().getUniqueId(), event.getKickedFrom().getName());
+        }
         if (event.isCancelled() || registryService.isProxyDraining()) {
             return;
         }

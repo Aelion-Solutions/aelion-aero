@@ -187,10 +187,7 @@ final class AeroVelocityCommand implements SimpleCommand {
                     : fleet.cache().listGroups();
             // Fast path: resolve by cached registry group metadata without hitting Panel HTTP.
             if (Strings.isNotBlank(groupKey) && registry != null) {
-                Optional<RegisteredServer> cachedGroupTarget = registry.resolveJoinableGroupTarget(
-                        groupKey, Collections.emptySet(), Collections.emptyMap(), fleetGroups);
-                if (cachedGroupTarget.isPresent()) {
-                    player.get().createConnectionRequest(cachedGroupTarget.get()).fireAndForget();
+                if (plugin.transfers().connectToGroup(player.get(), groupKey, fleetGroups)) {
                     return true;
                 }
             }
@@ -219,10 +216,13 @@ final class AeroVelocityCommand implements SimpleCommand {
                     fleetGroups,
                     registryNames,
                     plugin.panelClient());
-            if (resolved.isOk()) {
+            // The panel snapshot does not know about held slots, so a full group goes to the queue.
+            boolean groupFull = Strings.isBlank(serverKey) && Strings.isNotBlank(groupKey)
+                    && registry != null && registry.servesGroup(groupKey, fleetGroups);
+            if (resolved.isOk() && !groupFull) {
                 Optional<RegisteredServer> target = plugin.proxy().getServer(resolved.proxyServerName());
                 if (target.isPresent()) {
-                    player.get().createConnectionRequest(target.get()).fireAndForget();
+                    plugin.transfers().connect(player.get(), target.get());
                     return true;
                 }
             }
@@ -414,7 +414,7 @@ final class AeroVelocityCommand implements SimpleCommand {
                     dest = plugin.proxy().getServer(BackendRegistryService.sanitizeName(a.targetServer()));
                 }
                 if (player.isPresent() && dest.isPresent()) {
-                    player.get().createConnectionRequest(dest.get()).fireAndForget();
+                    plugin.transfers().connect(player.get(), dest.get());
                     transferred++;
                 } else {
                     failed++;

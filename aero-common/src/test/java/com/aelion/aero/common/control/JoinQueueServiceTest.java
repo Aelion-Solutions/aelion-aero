@@ -242,7 +242,8 @@ class JoinQueueServiceTest {
         AtomicLong clock = new AtomicLong(100_000L);
         FakeBridge bridge = new FakeBridge();
         AeroConfig.JoinQueueConfig cfg = new AeroConfig.JoinQueueConfig(true, 10, 200, 1500L);
-        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L), 5_000L);
+        SlotReservations slots = new SlotReservations(clock::get, 5_000L);
+        JoinQueueService queue = new JoinQueueService(() -> cfg, bridge, clock::get, new Random(1L), slots);
 
         UUID p1 = UUID.randomUUID();
         UUID p2 = UUID.randomUUID();
@@ -273,8 +274,8 @@ class JoinQueueServiceTest {
         assertEquals(1, bridge.transfers.size());
         assertTrue(queue.isQueued(p3));
 
-        // Once reservation TTL expires (or releaseInFlightReservation is called), next flush proceeds
-        queue.releaseInFlightReservation(p2);
+        // Once reservation TTL expires (or the slot is released), next flush proceeds
+        slots.release(p2, "sky-1");
         assertEquals(1, queue.flushGroup("skywars"));
         assertEquals(p3, bridge.transfers.get(1).playerId);
     }

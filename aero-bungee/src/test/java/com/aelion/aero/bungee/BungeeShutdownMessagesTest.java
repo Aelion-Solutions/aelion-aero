@@ -125,6 +125,7 @@ class BungeeShutdownMessagesTest {
                 () -> null,
                 () -> null,
                 () -> null,
+                () -> null,
                 new LocalServerState(),
                 null);
 

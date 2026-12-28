@@ -40,7 +40,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -617,10 +616,7 @@ final class ControlHttpServer {
                 ? Collections.emptyList()
                 : fleet.cache().listGroups();
         if (groupOnlyTransfer) {
-            Optional<ServerInfo> cachedGroupTarget = registryService.resolveJoinableGroupTarget(
-                    groupKey, Collections.emptySet(), Collections.emptyMap(), fleetGroups);
-            if (cachedGroupTarget.isPresent()) {
-                player.connect(cachedGroupTarget.get());
+            if (plugin.transfers().connectToGroup(player, groupKey, fleetGroups)) {
                 sendJson(exchange, 200, ControlPlayerActionResponse.ok());
                 return;
             }
@@ -639,10 +635,12 @@ final class ControlHttpServer {
                 fleetGroups,
                 registryNames,
                 null);
-        if (resolved.isOk()) {
+        // The panel snapshot does not know about held slots, so a full group goes to the queue.
+        boolean groupFull = groupOnlyTransfer && registryService.servesGroup(groupKey, fleetGroups);
+        if (resolved.isOk() && !groupFull) {
             ServerInfo target = proxy.getServerInfo(resolved.proxyServerName());
             if (target != null) {
-                player.connect(target);
+                plugin.transfers().connect(player, target);
                 sendJson(exchange, 200, ControlPlayerActionResponse.ok());
                 return;
             }
@@ -668,6 +666,10 @@ final class ControlHttpServer {
                     return;
                 }
             }
+        }
+        if (groupFull) {
+            sendError(exchange, 400, "no joinable member for group: " + groupKey);
+            return;
         }
         sendError(exchange, 400, resolved.isOk()
                 ? "backend not registered: " + resolved.proxyServerName()
