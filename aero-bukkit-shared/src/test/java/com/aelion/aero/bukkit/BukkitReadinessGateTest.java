@@ -240,6 +240,135 @@ class BukkitReadinessGateTest {
     }
 
     @Test
+    void selfStatusReporterEmitsExplicitLocalJoinableJsonAcrossReadinessPluginOverrideAndDrainTransitions()
+            throws Exception {
+        AeroConfig cfg = new AeroConfig(
+                "https://panel.example", "srv-2", "token-2", AeroConfig.ControlConfig.disabled());
+        AtomicReference<AeroConfig> configRef = new AtomicReference<>(cfg);
+        // No plugin override set (localState.localJoinable() == null)
+        LocalServerState localState = new LocalServerState();
+        java.util.concurrent.atomic.AtomicBoolean draining = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        List<SelfStatusRequest> pushed = new CopyOnWriteArrayList<>();
+        AtomicReference<CountDownLatch> nextPush = new AtomicReference<>(new CountDownLatch(1));
+
+        PanelClient stubClient = new StubStatusClient(req -> {
+            pushed.add(req);
+            nextPush.get().countDown();
+        });
+
+        AtomicReference<SelfStatusReporter> reporterRef = new AtomicReference<>();
+        ReadinessGateConfig rgCfg = new ReadinessGateConfig(
+                true,
+                Collections.singletonList("Vault"),
+                Collections.singletonList("arena-ready"),
+                60,
+                ReadinessGateConfig.ActionOnFailure.BLOCK,
+                true,
+                null,
+                null);
+        BukkitReadinessGate gate = new BukkitReadinessGate(
+                null,
+                Logger.getLogger("test"),
+                rgCfg,
+                System::currentTimeMillis,
+                "Vault"::equals,
+                () -> {
+                    SelfStatusReporter r = reporterRef.get();
+                    if (r != null) {
+                        r.triggerNow();
+                    }
+                },
+                () -> null,
+                snap -> {
+                });
+
+        try (AeroIo io = new AeroIo()) {
+            SelfStatusReporter reporter = new SelfStatusReporter(
+                    configRef,
+                    () -> "Lobby",
+                    () -> 0,
+                    () -> 20,
+                    () -> null,
+                    draining::get,
+                    localState,
+                    gate::snapshot,
+                    c -> stubClient,
+                    io,
+                    Logger.getLogger("test"),
+                    20L);
+            reporterRef.set(reporter);
+            localState.setOnChangeListener(reporter::triggerNow);
+
+            // 1. PENDING -> JSON contains "localJoinable":false
+            reporter.triggerNow();
+            assertTrue(nextPush.get().await(2, TimeUnit.SECONDS));
+            SelfStatusRequest pendingReq = pushed.get(pushed.size() - 1);
+            String pendingJson = AeroJson.mapper().writeValueAsString(pendingReq);
+            assertEquals("PENDING", pendingReq.getReadinessState());
+            assertEquals(Boolean.FALSE, pendingReq.getLocalJoinable());
+            assertTrue(pendingJson.contains("\"localJoinable\":false"), pendingJson);
+
+            // 2. PENDING -> READY with NO plugin override -> JSON explicitly contains "localJoinable":true
+            nextPush.set(new CountDownLatch(1));
+            gate.onPostEnableTick();
+            gate.markReady("arena-ready");
+            assertTrue(nextPush.get().await(2, TimeUnit.SECONDS));
+            SelfStatusRequest readyReq = pushed.get(pushed.size() - 1);
+            String readyJson = AeroJson.mapper().writeValueAsString(readyReq);
+            assertEquals("READY", readyReq.getReadinessState());
+            assertNull(localState.localJoinable());
+            assertEquals(Boolean.TRUE, readyReq.getLocalJoinable());
+            assertEquals(Boolean.TRUE, readyReq.getJoinable());
+            assertTrue(readyJson.contains("\"localJoinable\":true"), readyJson);
+
+            // 3. READY + plugin setLocalJoinable(false) -> JSON contains "localJoinable":false
+            nextPush.set(new CountDownLatch(1));
+            localState.setLocalJoinable(false);
+            assertTrue(nextPush.get().await(2, TimeUnit.SECONDS));
+            SelfStatusRequest overrideFalseReq = pushed.get(pushed.size() - 1);
+            String overrideFalseJson = AeroJson.mapper().writeValueAsString(overrideFalseReq);
+            assertEquals("READY", overrideFalseReq.getReadinessState());
+            assertEquals(Boolean.FALSE, overrideFalseReq.getLocalJoinable());
+            assertEquals(Boolean.FALSE, overrideFalseReq.getJoinable());
+            assertTrue(overrideFalseJson.contains("\"localJoinable\":false"), overrideFalseJson);
+
+            // 4. READY + plugin clearLocalJoinable() -> JSON explicitly contains "localJoinable":true
+            nextPush.set(new CountDownLatch(1));
+            localState.clearLocalJoinable();
+            assertTrue(nextPush.get().await(2, TimeUnit.SECONDS));
+            SelfStatusRequest clearedReq = pushed.get(pushed.size() - 1);
+            String clearedJson = AeroJson.mapper().writeValueAsString(clearedReq);
+            assertEquals("READY", clearedReq.getReadinessState());
+            assertNull(localState.localJoinable());
+            assertEquals(Boolean.TRUE, clearedReq.getLocalJoinable());
+            assertEquals(Boolean.TRUE, clearedReq.getJoinable());
+            assertTrue(clearedJson.contains("\"localJoinable\":true"), clearedJson);
+
+            // 5. READY + draining -> JSON contains "localJoinable":false; drain cleared -> "localJoinable":true
+            nextPush.set(new CountDownLatch(1));
+            draining.set(true);
+            reporter.triggerNow();
+            assertTrue(nextPush.get().await(2, TimeUnit.SECONDS));
+            SelfStatusRequest drainingReq = pushed.get(pushed.size() - 1);
+            String drainingJson = AeroJson.mapper().writeValueAsString(drainingReq);
+            assertEquals(Boolean.FALSE, drainingReq.getLocalJoinable());
+            assertEquals(Boolean.FALSE, drainingReq.getJoinable());
+            assertTrue(drainingJson.contains("\"localJoinable\":false"), drainingJson);
+
+            nextPush.set(new CountDownLatch(1));
+            draining.set(false);
+            reporter.triggerNow();
+            assertTrue(nextPush.get().await(2, TimeUnit.SECONDS));
+            SelfStatusRequest afterDrainReq = pushed.get(pushed.size() - 1);
+            String afterDrainJson = AeroJson.mapper().writeValueAsString(afterDrainReq);
+            assertEquals(Boolean.TRUE, afterDrainReq.getLocalJoinable());
+            assertEquals(Boolean.TRUE, afterDrainReq.getJoinable());
+            assertTrue(afterDrainJson.contains("\"localJoinable\":true"), afterDrainJson);
+        }
+    }
+
+    @Test
     void controlHealthEndpointReturns503OnPendingOrFailedAnd200OnReadyOrDisabled() throws Exception {
         OnlineRoster roster = new OnlineRoster(System::currentTimeMillis, 50);
         AtomicReference<AeroConfig> cfgRef = new AtomicReference<>(AeroConfig.empty());

@@ -81,8 +81,11 @@ class SelfStatusReporterDebounceTest {
             assertEquals(2, pushed.size());
             SelfStatusRequest req2 = pushed.get(1);
             assertNull(req2.getCustomState());
-            assertNull(req2.getLocalJoinable());
+            assertEquals(Boolean.TRUE, req2.getLocalJoinable());
             assertEquals(Boolean.TRUE, req2.getJoinable());
+            String req2Json = com.aelion.aero.common.json.AeroJson.mapper().writeValueAsString(req2);
+            assertTrue(req2Json.contains("\"localJoinable\":true"),
+                    "clearLocalJoinable must emit explicit localJoinable=true on wire: " + req2Json);
         }
     }
 
