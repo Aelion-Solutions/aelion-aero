@@ -1,6 +1,6 @@
-name: Publish aero-api
+name: Publish APIs
 
-# Manual / on-demand publish of com.aelion.aero:aero-api to GitHub Packages
+# Manual / on-demand publish of aero-api and aero-module-api* to GitHub Packages
 # (also runs automatically from the Release workflow after a tagged release).
 
 on:
@@ -40,14 +40,21 @@ jobs:
       - name: Publish
         run: |
           set -euo pipefail
+          TASKS=(
+            :aero-api:publish
+            :aero-module-api:publish
+            :aero-module-api-bukkit:publish
+            :aero-module-api-bungee:publish
+            :aero-module-api-velocity:publish
+          )
           if [ -n "$VERSION_OVERRIDE" ]; then
             if [[ ! "$VERSION_OVERRIDE" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
               echo "::error::Invalid version override format"
               exit 1
             fi
-            bash ./gradlew :aero-api:publish --no-daemon -Pversion="$VERSION_OVERRIDE"
+            bash ./gradlew "${TASKS[@]}" --no-daemon -Pversion="$VERSION_OVERRIDE"
           else
-            bash ./gradlew :aero-api:publish --no-daemon
+            bash ./gradlew "${TASKS[@]}" --no-daemon
           fi
         env:
           VERSION_OVERRIDE: ${{ inputs.version }}

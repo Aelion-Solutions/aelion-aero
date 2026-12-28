@@ -1,7 +1,7 @@
 name: Release
 
 # Automatically tags vMAJOR.MINOR.<commit-count> and publishes JARs, SHA256SUMS.txt,
-# provenance attestations, and aero-api (GitHub Packages) after every green push to main.
+# provenance attestations, and aero-api and aero-module-api* (GitHub Packages) after every green push to main.
 # To start a new minor/major line, tag v<MAJOR>.<MINOR>.0 and update version in gradle.properties.
 
 on:
@@ -218,11 +218,17 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
-      - name: Publish aero-api to Aelion Maven and GitHub Packages
+      - name: Publish aero-api and module APIs to Aelion Maven and GitHub Packages
         env:
           VERSION: ${{ needs.build.outputs.version }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MVN_USER: ${{ secrets.MVN_USER }}
           MVN_TOKEN: ${{ secrets.MVN_TOKEN }}
-        run: bash ./gradlew :aero-api:publish --no-daemon -Pversion="$VERSION"
+        run: |
+          bash ./gradlew --no-daemon -Pversion="$VERSION" \
+            :aero-api:publish \
+            :aero-module-api:publish \
+            :aero-module-api-bukkit:publish \
+            :aero-module-api-bungee:publish \
+            :aero-module-api-velocity:publish
