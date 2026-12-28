@@ -12,6 +12,7 @@ import com.aelion.aero.common.config.AeroConfigLoader;
 import com.aelion.aero.common.control.ConnectionTactics;
 import com.aelion.aero.common.control.JoinQueueService;
 import com.aelion.aero.common.control.PlayerSessionTracker;
+import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.fleet.FleetNotifyService;
 import com.aelion.aero.common.fleet.LocalServerState;
 import com.aelion.aero.common.util.Strings;
@@ -45,6 +46,7 @@ public final class AeroBungeePlugin extends Plugin {
     private volatile PlayerSessionTracker sessionTracker;
     private volatile BungeeBroadcastDispatcher broadcastDispatcher;
     private volatile JoinQueueService joinQueueService;
+    private volatile PlayerTransfers transfers;
     private ScheduledTask joinQueueTickTask;
     private BackendRegistryService registryService;
     private ControlHttpServer controlHttpServer;
@@ -61,10 +63,13 @@ public final class AeroBungeePlugin extends Plugin {
             sessionTracker.ensureConnected(player.getUniqueId());
         }
         broadcastDispatcher = new BungeeBroadcastDispatcher(getProxy());
-        registryService = new BackendRegistryService(getProxy(), getLogger());
+        SlotReservations reservations = new SlotReservations();
+        registryService = new BackendRegistryService(getProxy(), getLogger(), reservations);
+        transfers = new PlayerTransfers(registryService, reservations);
         joinQueueService = new JoinQueueService(
                 () -> aeroConfig.joinQueue(),
-                new BungeeJoinQueueBridge());
+                new BungeeJoinQueueBridge(),
+                reservations);
         registryService.setOnAppliedListener(() -> {
             JoinQueueService q = joinQueueService;
             if (q != null) {
@@ -78,6 +83,7 @@ public final class AeroBungeePlugin extends Plugin {
                 () -> panelHttp,
                 () -> registryService,
                 () -> joinQueueService,
+                () -> transfers,
                 localState,
                 aeroIo);
         notifyService = new FleetNotifyService(this::aeroConfig, this::deliverNotify);
@@ -100,7 +106,8 @@ public final class AeroBungeePlugin extends Plugin {
         }, 500L, 500L, TimeUnit.MILLISECONDS);
         getProxy().getPluginManager().registerListener(
                 this,
-                new BackendPlayerRouter(registryService, sessionTracker, joinQueueService, this::aeroConfig, getLogger()));
+                new BackendPlayerRouter(
+                        registryService, sessionTracker, joinQueueService, transfers, this::aeroConfig, getLogger()));
         getProxy().getPluginManager().registerCommand(this, new AeroBungeeCommand(this));
         getLogger().info(AeroConstants.NAME + " " + AeroVersion.VERSION + " enabled on BungeeCord/Waterfall");
     }
@@ -197,6 +204,10 @@ public final class AeroBungeePlugin extends Plugin {
         return joinQueueService;
     }
 
+    PlayerTransfers transfers() {
+        return transfers;
+    }
+
     private final class BungeeJoinQueueBridge implements JoinQueueService.Bridge {
         @Override
         public boolean isPlayerOnline(UUID playerId) {
@@ -216,7 +227,7 @@ public final class AeroBungeePlugin extends Plugin {
             if (target == null) {
                 return false;
             }
-            player.connect(target);
+            transfers.send(player, target);
             return true;
         }
 

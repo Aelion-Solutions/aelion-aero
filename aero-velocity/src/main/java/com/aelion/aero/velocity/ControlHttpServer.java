@@ -623,10 +623,7 @@ final class ControlHttpServer {
                 ? Collections.emptyList()
                 : fleet.cache().listGroups();
         if (groupOnlyTransfer) {
-            Optional<RegisteredServer> cachedGroupTarget = registryService.resolveJoinableGroupTarget(
-                    groupKey, Collections.emptySet(), Collections.emptyMap(), fleetGroups);
-            if (cachedGroupTarget.isPresent()) {
-                player.get().createConnectionRequest(cachedGroupTarget.get()).fireAndForget();
+            if (plugin.transfers().connectToGroup(player.get(), groupKey, fleetGroups)) {
                 sendJson(exchange, 200, ControlPlayerActionResponse.ok());
                 return;
             }
@@ -645,10 +642,12 @@ final class ControlHttpServer {
                 fleetGroups,
                 registryNames,
                 null);
-        if (resolved.isOk()) {
+        // The panel snapshot does not know about held slots, so a full group goes to the queue.
+        boolean groupFull = groupOnlyTransfer && registryService.servesGroup(groupKey, fleetGroups);
+        if (resolved.isOk() && !groupFull) {
             Optional<RegisteredServer> target = proxy.getServer(resolved.proxyServerName());
             if (target.isPresent()) {
-                player.get().createConnectionRequest(target.get()).fireAndForget();
+                plugin.transfers().connect(player.get(), target.get());
                 sendJson(exchange, 200, ControlPlayerActionResponse.ok());
                 return;
             }
@@ -674,6 +673,10 @@ final class ControlHttpServer {
                     return;
                 }
             }
+        }
+        if (groupFull) {
+            sendError(exchange, 400, "no joinable member for group: " + groupKey);
+            return;
         }
         sendError(exchange, 400, resolved.isOk()
                 ? "backend not registered: " + resolved.proxyServerName()

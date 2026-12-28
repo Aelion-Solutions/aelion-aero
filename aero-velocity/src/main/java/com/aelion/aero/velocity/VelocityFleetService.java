@@ -18,7 +18,6 @@ import com.velocitypowered.api.plugin.PluginContainer;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -38,6 +37,7 @@ final class VelocityFleetService implements AeroFleetService {
     private final Supplier<AeroConfig> configSupplier;
     private final Supplier<BackendRegistryService> registrySupplier;
     private final Supplier<JoinQueueService> joinQueueSupplier;
+    private final Supplier<PlayerTransfers> transfersSupplier;
     private final FleetSnapshotCache cache;
     private final ApiWhitelistGuard whitelistGuard;
     private final LocalServerState localState;
@@ -50,6 +50,7 @@ final class VelocityFleetService implements AeroFleetService {
             Supplier<PanelHttp> panelHttpSupplier,
             Supplier<BackendRegistryService> registrySupplier,
             Supplier<JoinQueueService> joinQueueSupplier,
+            Supplier<PlayerTransfers> transfersSupplier,
             LocalServerState localState,
             AeroIo aeroIo
     ) {
@@ -57,6 +58,7 @@ final class VelocityFleetService implements AeroFleetService {
         this.configSupplier = configSupplier;
         this.registrySupplier = registrySupplier;
         this.joinQueueSupplier = joinQueueSupplier;
+        this.transfersSupplier = transfersSupplier;
         this.localState = localState == null ? new LocalServerState() : localState;
         this.aeroIo = aeroIo;
         Function<AeroConfig, PanelClient> clientFactory = cfg -> {
@@ -182,7 +184,7 @@ final class VelocityFleetService implements AeroFleetService {
         if (target.isEmpty()) {
             return false;
         }
-        player.get().createConnectionRequest(target.get()).fireAndForget();
+        transfersSupplier.get().connect(player.get(), target.get());
         return true;
     }
 
@@ -220,19 +222,21 @@ final class VelocityFleetService implements AeroFleetService {
         if (playerId == null || Strings.isBlank(groupIdOrName)) {
             return false;
         }
-        BackendRegistryService registry = registrySupplier == null ? null : registrySupplier.get();
-        List<FleetGroupSnapshot> groups = cache.listGroups();
-        if (registry != null) {
-            Optional<RegisteredServer> cached = registry.resolveJoinableGroupTarget(
-                    groupIdOrName, Collections.emptySet(), Collections.emptyMap(), groups);
-            if (cached.isPresent()) {
-                return connectPlayerInternal(playerId, cached.get().getServerInfo().getName());
-            }
+        Optional<Player> player = proxy.getPlayer(playerId);
+        if (player.isEmpty()) {
+            return false;
         }
-        FleetGroupSnapshot group = FleetTransferResolver.findGroup(groups, groupIdOrName);
-        FleetServerSnapshot member = FleetTransferResolver.pickJoinableMember(group);
-        if (connectPlayerInternal(playerId, FleetTransferResolver.proxyNameOf(member))) {
+        List<FleetGroupSnapshot> groups = cache.listGroups();
+        if (transfersSupplier.get().connectToGroup(player.get(), groupIdOrName, groups)) {
             return true;
+        }
+        // The panel snapshot does not know about held slots, so only use it for unknown groups.
+        if (!registrySupplier.get().servesGroup(groupIdOrName, groups)) {
+            FleetGroupSnapshot group = FleetTransferResolver.findGroup(groups, groupIdOrName);
+            FleetServerSnapshot member = FleetTransferResolver.pickJoinableMember(group);
+            if (connectPlayerInternal(playerId, FleetTransferResolver.proxyNameOf(member))) {
+                return true;
+            }
         }
         JoinQueueService queue = joinQueueSupplier == null ? null : joinQueueSupplier.get();
         if (queue != null && queue.isEnabled() && proxy.getPlayer(playerId).isPresent()) {

@@ -6,6 +6,7 @@ import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ConnectionTactics;
 import com.aelion.aero.common.control.ControlHttpUtil;
+import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.util.Strings;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
@@ -41,6 +42,7 @@ final class BackendRegistryService {
 
     private final ProxyServer proxy;
     private final Logger logger;
+    private final SlotReservations reservations;
     private final AtomicReference<BackendRegistry> lastApplied =
             new AtomicReference<>(new BackendRegistry());
     private final ConnectionTactics.RoundRobinState roundRobin = new ConnectionTactics.RoundRobinState();
@@ -50,6 +52,11 @@ final class BackendRegistryService {
     private volatile Runnable onAppliedListener;
 
     BackendRegistryService(ProxyServer proxy, Logger logger) {
+        this(proxy, logger, new SlotReservations());
+    }
+
+    BackendRegistryService(ProxyServer proxy, Logger logger, SlotReservations reservations) {
+        this.reservations = reservations;
         this.proxy = proxy;
         this.logger = logger;
     }
@@ -106,11 +113,10 @@ final class BackendRegistryService {
     }
 
     /**
-     * Return registered, non-draining, truly joinable candidates belonging to {@code groupKey}
-     * (matched by {@code groupId} or fleet group {@code name}/{@code id}), with {@code virtualAdded}
-     * overlaid on live player counts.
+     * Return registered backends belonging to {@code groupKey} (matched by {@code groupId} or fleet
+     * group {@code name}/{@code id}), with {@code virtualAdded} overlaid on live player counts.
      */
-    List<ConnectionTactics.Candidate> joinableCandidatesForGroup(
+    private List<ConnectionTactics.Candidate> membersOfGroup(
             String groupKey,
             Map<String, Integer> virtualAdded,
             List<FleetGroupSnapshot> fleetGroups
@@ -120,7 +126,7 @@ final class BackendRegistryService {
         }
         String needle = groupKey.trim();
         Set<String> matchedGroupIds = new HashSet<>();
-        Set<String> matchedServerNames = new HashSet<>();
+        Map<String, FleetServerSnapshot> panelMembers = new HashMap<>();
         matchedGroupIds.add(needle.toLowerCase(Locale.ROOT));
         if (fleetGroups != null) {
             for (FleetGroupSnapshot g : fleetGroups) {
@@ -139,24 +145,67 @@ final class BackendRegistryService {
                             String proxyName = Strings.isNotBlank(m.proxyName()) ? m.proxyName() : m.name();
                             String sanitized = sanitizeName(proxyName);
                             if (!sanitized.isEmpty()) {
-                                matchedServerNames.add(sanitized);
+                                panelMembers.put(sanitized, m);
                             }
                         }
                     }
                 }
             }
         }
-        List<ConnectionTactics.Candidate> all = buildRegisteredCandidates(virtualAdded);
-        List<ConnectionTactics.Candidate> joinable = new ArrayList<>();
-        for (ConnectionTactics.Candidate c : all) {
-            String name = sanitizeName(c.name());
-            if (name.isEmpty() || drainingBackends.contains(name)) {
-                continue;
-            }
+        List<ConnectionTactics.Candidate> members = new ArrayList<>();
+        for (ConnectionTactics.Candidate c : buildRegisteredCandidates(virtualAdded)) {
             boolean groupMatches = (Strings.isNotBlank(c.groupId())
                     && matchedGroupIds.contains(c.groupId().trim().toLowerCase(Locale.ROOT)))
-                    || matchedServerNames.contains(name);
-            if (!groupMatches) {
+                    || panelMembers.containsKey(sanitizeName(c.name()));
+            if (groupMatches) {
+                members.add(withPanelState(c, panelMembers.get(sanitizeName(c.name()))));
+            }
+        }
+        return members;
+    }
+
+    /**
+     * The panel only pushes the registry when a server changes state, so a server that was full back
+     * then stays marked as not joinable. The polled fleet snapshot knows when it has room again.
+     */
+    private static ConnectionTactics.Candidate withPanelState(
+            ConnectionTactics.Candidate candidate,
+            FleetServerSnapshot panel
+    ) {
+        if (panel == null || !panel.joinable() || (candidate.hasJoinable() && candidate.joinable())) {
+            return candidate;
+        }
+        int maxPlayers = panel.maxPlayers() > 0 ? panel.maxPlayers() : Integer.MAX_VALUE;
+        return new ConnectionTactics.Candidate(
+                candidate.name(),
+                candidate.groupId(),
+                candidate.playerDistribution(),
+                candidate.currentPlayers(),
+                maxPlayers,
+                candidate.currentPlayers() < maxPlayers,
+                true,
+                candidate.role());
+    }
+
+    /**
+     * Whether any registered backend belongs to {@code groupKey}, joinable or not.
+     */
+    boolean servesGroup(String groupKey, List<FleetGroupSnapshot> fleetGroups) {
+        return !membersOfGroup(groupKey, Collections.emptyMap(), fleetGroups).isEmpty();
+    }
+
+    /**
+     * Return registered, non-draining, truly joinable candidates belonging to {@code groupKey},
+     * with {@code virtualAdded} overlaid on live player counts.
+     */
+    List<ConnectionTactics.Candidate> joinableCandidatesForGroup(
+            String groupKey,
+            Map<String, Integer> virtualAdded,
+            List<FleetGroupSnapshot> fleetGroups
+    ) {
+        List<ConnectionTactics.Candidate> joinable = new ArrayList<>();
+        for (ConnectionTactics.Candidate c : membersOfGroup(groupKey, virtualAdded, fleetGroups)) {
+            if (drainingBackends.contains(sanitizeName(c.name()))) {
                 continue;
             }
             boolean isJoinable = !c.hasJoinable() || c.joinable();
@@ -247,7 +296,7 @@ final class BackendRegistryService {
         Set<String> excluded = Strings.isBlank(excludeName)
                 ? Collections.emptySet()
                 : Collections.singleton(sanitizeName(excludeName));
-        return resolveInitialServer(excluded, Collections.emptyMap());
+        return resolveInitialServer(excluded, reservations.counts());
     }
 
     Optional<ServerInfo> resolveInitialServer(
@@ -269,7 +318,7 @@ final class BackendRegistryService {
     }
 
     List<ConnectionTactics.Candidate> registeredCandidates() {
-        List<ConnectionTactics.Candidate> fromRegistry = buildRegisteredCandidates(Collections.emptyMap());
+        List<ConnectionTactics.Candidate> fromRegistry = buildRegisteredCandidates(reservations.counts());
         Set<String> seen = new HashSet<>();
         List<ConnectionTactics.Candidate> out = new ArrayList<>();
         for (ConnectionTactics.Candidate c : fromRegistry) {
@@ -442,7 +491,7 @@ final class BackendRegistryService {
             }
 
             // Exclude ALL toRemove servers before choosing evacuation targets, spreading load per player.
-            Map<String, Integer> virtualAdded = new HashMap<>();
+            Map<String, Integer> virtualAdded = new HashMap<>(reservations.counts());
             for (Map.Entry<String, ServerInfo> item : toRemove) {
                 String rawName = item.getKey();
                 String sanitized = sanitizeName(rawName);
@@ -486,7 +535,7 @@ final class BackendRegistryService {
         String disconnect = Strings.isBlank(kickReason) ? NO_LOBBY : kickReason;
         Set<String> excluded = new HashSet<>(normalizeExcludes(extraExcludes));
         excluded.add(sanitized);
-        Map<String, Integer> virtualAdded = new HashMap<>();
+        Map<String, Integer> virtualAdded = new HashMap<>(reservations.counts());
         return evacuatePlayers(
                 leaving,
                 sanitized,
@@ -521,7 +570,12 @@ final class BackendRegistryService {
                 virtualAdded.merge(destName, 1, Integer::sum);
                 moved++;
                 player.sendMessage(BungeeBroadcastDispatcher.fromLegacyVisualOnly(SERVER_OFFLINE));
-                player.connect(dest);
+                reservations.reserve(player.getUniqueId(), destName);
+                player.connect(dest, (ok, error) -> {
+                    if (error != null || !Boolean.TRUE.equals(ok)) {
+                        reservations.failed(player.getUniqueId(), destName);
+                    }
+                });
             } else {
                 disconnected++;
                 player.disconnect(BungeeBroadcastDispatcher.fromLegacyVisualOnly(disconnectMsg));

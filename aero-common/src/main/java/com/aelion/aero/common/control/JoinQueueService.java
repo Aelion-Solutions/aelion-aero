@@ -25,8 +25,6 @@ import java.util.function.Supplier;
  */
 public final class JoinQueueService {
 
-    /** Default TTL for in-flight transfer capacity reservations across concurrent flushes. */
-    public static final long DEFAULT_RESERVATION_TTL_MS = 5_000L;
     private static final int MAX_GROUP_DISPLAY_LENGTH = 64;
 
     public enum RemovalReason {
@@ -146,6 +144,10 @@ public final class JoinQueueService {
     public interface Bridge {
         boolean isPlayerOnline(UUID playerId);
 
+        /**
+         * Start connecting the player, whose slot the queue already holds. Report a failure after
+         * this returned {@code true} to {@link SlotReservations#failed}.
+         */
         boolean transferPlayer(UUID playerId, String serverName);
 
         void sendActionBar(UUID playerId, String text);
@@ -205,29 +207,15 @@ public final class JoinQueueService {
         }
     }
 
-    private static final class InFlightReservation {
-        final UUID playerId;
-        final String sanitizedServer;
-        final long expiresAtMs;
-
-        InFlightReservation(UUID playerId, String sanitizedServer, long expiresAtMs) {
-            this.playerId = playerId;
-            this.sanitizedServer = sanitizedServer;
-            this.expiresAtMs = expiresAtMs;
-        }
-    }
-
     private static final class PendingTransfer {
         final UUID playerId;
         final String group;
         final String targetServer;
-        final String sanitizedServer;
 
-        PendingTransfer(UUID playerId, String group, String targetServer, String sanitizedServer) {
+        PendingTransfer(UUID playerId, String group, String targetServer) {
             this.playerId = playerId;
             this.group = group;
             this.targetServer = targetServer;
-            this.sanitizedServer = sanitizedServer;
         }
     }
 
@@ -255,16 +243,19 @@ public final class JoinQueueService {
     private final Bridge bridge;
     private final LongSupplier clockMs;
     private final Random random;
-    private final long reservationTtlMs;
+    private final SlotReservations reservations;
     private final ConnectionTactics.RoundRobinState roundRobin = new ConnectionTactics.RoundRobinState();
 
     private final Object lock = new Object();
     private final Map<String, Deque<QueueEntry>> queuesByGroup = new LinkedHashMap<String, Deque<QueueEntry>>();
     private final Map<UUID, QueueEntry> byPlayer = new HashMap<UUID, QueueEntry>();
-    private final Map<UUID, InFlightReservation> inFlightByPlayer = new HashMap<UUID, InFlightReservation>();
 
-    public JoinQueueService(Supplier<AeroConfig.JoinQueueConfig> configSupplier, Bridge bridge) {
-        this(configSupplier, bridge, System::currentTimeMillis, null, DEFAULT_RESERVATION_TTL_MS);
+    public JoinQueueService(
+            Supplier<AeroConfig.JoinQueueConfig> configSupplier,
+            Bridge bridge,
+            SlotReservations reservations
+    ) {
+        this(configSupplier, bridge, System::currentTimeMillis, null, reservations);
     }
 
     public JoinQueueService(
@@ -273,7 +264,8 @@ public final class JoinQueueService {
             LongSupplier clockMs,
             Random random
     ) {
-        this(configSupplier, bridge, clockMs, random, DEFAULT_RESERVATION_TTL_MS);
+        this(configSupplier, bridge, clockMs, random,
+                new SlotReservations(clockMs, SlotReservations.DEFAULT_TTL_MS));
     }
 
     public JoinQueueService(
@@ -281,13 +273,13 @@ public final class JoinQueueService {
             Bridge bridge,
             LongSupplier clockMs,
             Random random,
-            long reservationTtlMs
+            SlotReservations reservations
     ) {
         this.configSupplier = configSupplier;
         this.bridge = bridge;
         this.clockMs = clockMs == null ? System::currentTimeMillis : clockMs;
         this.random = random;
-        this.reservationTtlMs = Math.max(250L, reservationTtlMs);
+        this.reservations = reservations;
     }
 
     public static String formatActionBar(String group, int position) {
@@ -421,19 +413,6 @@ public final class JoinQueueService {
     }
 
     /**
-     * Notify that a previously transferred player completed connecting to a backend (or disconnected),
-     * releasing their in-flight capacity reservation immediately.
-     */
-    public void releaseInFlightReservation(UUID playerId) {
-        if (playerId == null) {
-            return;
-        }
-        synchronized (lock) {
-            inFlightByPlayer.remove(playerId);
-        }
-    }
-
-    /**
      * Dequeue FIFO players waiting for {@code groupKey} into currently joinable servers,
      * distributing evenly via {@link ConnectionTactics} while preserving cross-flush in-flight
      * capacity reservations and evicting expired heads inline without blocking valid waiters.
@@ -452,12 +431,10 @@ public final class JoinQueueService {
 
         synchronized (lock) {
             long now = clockMs.getAsLong();
-            pruneExpiredReservationsLocked(now);
             Deque<QueueEntry> deque = queuesByGroup.get(normGroup);
             if (deque == null || deque.isEmpty()) {
                 return 0;
             }
-            Map<String, Integer> virtualAdded = snapshotInFlightCountsLocked();
 
             while (!deque.isEmpty()) {
                 QueueEntry head = deque.peekFirst();
@@ -479,23 +456,15 @@ public final class JoinQueueService {
                                     + "§e timed out — no server became available."));
                     continue;
                 }
-                List<ConnectionTactics.Candidate> candidates =
-                        bridge.joinableCandidatesForGroup(head.canonicalGroup, virtualAdded);
-                ConnectionTactics.Candidate picked = pickJoinableCandidate(candidates, head.canonicalGroup);
-                if (picked == null) {
+                String targetName = reservations.reserve(
+                        Collections.singleton(head.playerId),
+                        held -> pickServer(head.canonicalGroup, held));
+                if (targetName == null) {
                     break;
                 }
                 deque.pollFirst();
                 byPlayer.remove(head.playerId);
-                String targetName = picked.name();
-                String key = sanitizeServer(targetName);
-                Integer prev = virtualAdded.get(key);
-                virtualAdded.put(key, Integer.valueOf((prev == null ? 0 : prev.intValue()) + 1));
-                // Hold capacity reservation under lock until transfer completes or TTL expires.
-                inFlightByPlayer.put(
-                        head.playerId,
-                        new InFlightReservation(head.playerId, key, now + reservationTtlMs));
-                transfers.add(new PendingTransfer(head.playerId, head.displayGroup, targetName, key));
+                transfers.add(new PendingTransfer(head.playerId, head.displayGroup, targetName));
             }
             if (deque.isEmpty()) {
                 queuesByGroup.remove(normGroup);
@@ -521,7 +490,7 @@ public final class JoinQueueService {
             if (ok) {
                 transferred++;
             } else {
-                releaseInFlightReservation(transfer.playerId);
+                reservations.failed(transfer.playerId, transfer.targetServer);
             }
         }
         return transferred;
@@ -539,7 +508,6 @@ public final class JoinQueueService {
         List<String> groupsToFlush = new ArrayList<String>();
 
         synchronized (lock) {
-            pruneExpiredReservationsLocked(now);
             if (queuesByGroup.isEmpty()) {
                 return;
             }
@@ -618,7 +586,7 @@ public final class JoinQueueService {
     }
 
     /**
-     * Remove a player from whichever queue they are in and release any in-flight reservation.
+     * Remove a player from whichever queue they are in.
      *
      * @return group name the player was removed from, or {@code null} if not queued
      */
@@ -628,7 +596,6 @@ public final class JoinQueueService {
         }
         QueueEntry removed;
         synchronized (lock) {
-            inFlightByPlayer.remove(playerId);
             removed = removeLocked(playerId);
         }
         if (removed == null) {
@@ -701,7 +668,6 @@ public final class JoinQueueService {
         synchronized (lock) {
             queuesByGroup.clear();
             byPlayer.clear();
-            inFlightByPlayer.clear();
         }
     }
 
@@ -716,28 +682,10 @@ public final class JoinQueueService {
         return Strings.isBlank(canonical) ? null : canonical.trim();
     }
 
-    private void pruneExpiredReservationsLocked(long now) {
-        if (inFlightByPlayer.isEmpty()) {
-            return;
-        }
-        Iterator<Map.Entry<UUID, InFlightReservation>> it = inFlightByPlayer.entrySet().iterator();
-        while (it.hasNext()) {
-            InFlightReservation res = it.next().getValue();
-            if (res == null || now >= res.expiresAtMs) {
-                it.remove();
-            }
-        }
-    }
-
-    private Map<String, Integer> snapshotInFlightCountsLocked() {
-        Map<String, Integer> counts = new HashMap<String, Integer>();
-        for (InFlightReservation res : inFlightByPlayer.values()) {
-            if (res != null && !res.sanitizedServer.isEmpty()) {
-                Integer prev = counts.get(res.sanitizedServer);
-                counts.put(res.sanitizedServer, Integer.valueOf((prev == null ? 0 : prev.intValue()) + 1));
-            }
-        }
-        return counts;
+    private String pickServer(String canonicalGroup, Map<String, Integer> heldSlots) {
+        ConnectionTactics.Candidate picked = pickJoinableCandidate(
+                bridge.joinableCandidatesForGroup(canonicalGroup, heldSlots), canonicalGroup);
+        return picked == null ? null : picked.name();
     }
 
     private ConnectionTactics.Candidate pickJoinableCandidate(
@@ -817,12 +765,5 @@ public final class JoinQueueService {
 
     private static String normalizeGroup(String groupKey) {
         return groupKey == null ? "" : groupKey.trim().toLowerCase(Locale.ROOT);
-    }
-
-    private static String sanitizeServer(String name) {
-        if (name == null) {
-            return "";
-        }
-        return name.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_\\-]", "");
     }
 }

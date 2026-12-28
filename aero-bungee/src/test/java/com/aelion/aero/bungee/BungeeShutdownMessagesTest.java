@@ -11,6 +11,7 @@ import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.BackendRegistry;
 import com.aelion.aero.common.control.ProxyBackendRole;
+import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.fleet.LocalServerState;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -47,7 +48,7 @@ class BungeeShutdownMessagesTest {
         registry.apply(new BackendRegistry(Collections.singletonList(lobbyEntry)));
 
         BackendPlayerRouter router = new BackendPlayerRouter(
-                registry, null, null, AeroConfig::empty, Logger.getLogger("test"));
+                registry, null, null, new PlayerTransfers(registry, new SlotReservations()), AeroConfig::empty, Logger.getLogger("test"));
 
         AtomicReference<String> sentChat = new AtomicReference<>();
         ProxiedPlayer player = stubPlayer("Alex", sentChat, null);
@@ -70,7 +71,7 @@ class BungeeShutdownMessagesTest {
         BackendRegistryService emptyRegistry = new BackendRegistryService(
                 stubProxy(Collections.emptyMap(), Collections.emptyList()), Logger.getLogger("test"));
         BackendPlayerRouter noLobbyRouter = new BackendPlayerRouter(
-                emptyRegistry, null, null, AeroConfig::empty, Logger.getLogger("test"));
+                emptyRegistry, null, null, new PlayerTransfers(emptyRegistry, new SlotReservations()), AeroConfig::empty, Logger.getLogger("test"));
 
         ServerKickEvent noLobbyEvent = new ServerKickEvent(
                 player,
@@ -122,6 +123,7 @@ class BungeeShutdownMessagesTest {
                 null,
                 Logger.getLogger("test"),
                 () -> enforceCfg,
+                () -> null,
                 () -> null,
                 () -> null,
                 () -> null,
