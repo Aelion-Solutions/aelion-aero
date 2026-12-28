@@ -11,7 +11,8 @@ public interface BungeeModuleContext extends ProxyModuleContext {
     ProxyServer proxy();
 
     /**
-     * @param listener listener with {@code @EventHandler} methods
+     * @param listener listener with {@code @EventHandler} methods; its class must be public, or BungeeCord
+     *                 cannot call them
      */
     void registerListener(Listener listener);
 }
