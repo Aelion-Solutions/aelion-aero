@@ -12,6 +12,8 @@ import com.aelion.aero.common.api.ServerInfoResponse;
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.ControlBroadcastRequest;
+import com.aelion.aero.common.module.ModuleReport;
+import com.aelion.aero.common.module.ModuleStatus;
 import com.aelion.aero.common.util.Strings;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -187,6 +189,18 @@ public final class AeroCommandService {
             return ActionResult.error("Broadcast is not supported on this server.");
         }
 
+        /** Modules of this server, for {@code /ae modules} and {@code /aes modules}. */
+        default ModuleReport modules() {
+            return ModuleReport.off();
+        }
+
+        /**
+         * Read a module's settings again. Runs through {@link #runSync(Runnable)}.
+         */
+        default ActionResult reloadModule(String id) {
+            return ActionResult.error("Modules are not supported on this server.");
+        }
+
         /** Whether the command sender is currently waiting in the proxy auto-scale join queue. */
         default boolean isSenderQueued() {
             return false;
@@ -332,6 +346,12 @@ public final class AeroCommandService {
                 }
                 broadcast(platform, args);
                 break;
+            case "modules":
+                if (!requirePerm(platform, args.length > 1 ? canAdmin : canInfo)) {
+                    return;
+                }
+                modules(platform, args);
+                break;
             case "queue":
                 queue(platform, args, canInfo);
                 break;
@@ -345,6 +365,24 @@ public final class AeroCommandService {
                 platform.send(AeroCommandMessages.unknownSubcommand(sub, platform.isProxy()));
                 break;
         }
+    }
+
+    private static void modules(final Platform platform, String[] args) {
+        if (args.length == 1) {
+            platform.sendAll(AeroCommandMessages.formatModules(platform.modules()));
+            return;
+        }
+        if (args.length != 3 || !"reload".equalsIgnoreCase(args[1])) {
+            platform.send(AeroCommandMessages.modulesUsage(platform.isProxy()));
+            return;
+        }
+        final String id = args[2].toLowerCase(Locale.ROOT);
+        platform.runSync(() -> {
+            ActionResult result = platform.reloadModule(id);
+            platform.send(result.isOk()
+                    ? AeroCommandStyle.success(result.message())
+                    : AeroCommandStyle.error(result.message()));
+        });
     }
 
     private static boolean requirePerm(Platform platform, boolean allowed) {
@@ -439,7 +477,7 @@ public final class AeroCommandService {
             String prefix = args.length == 0 ? "" : args[0].toLowerCase(Locale.ROOT);
             Stream<String> roots = Stream.empty();
             if (canInfo) {
-                roots = Stream.of("help", "info", "status", "ping", "servers");
+                roots = Stream.of("help", "info", "status", "ping", "servers", "modules");
             }
             if (canAdmin) {
                 roots = Stream.concat(roots, Stream.of("reload", "kick", "transfer"));
@@ -466,6 +504,9 @@ public final class AeroCommandService {
         String sub = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
+            if (canAdmin && "modules".equals(sub)) {
+                return filterByPrefix(Collections.singletonList("reload"), prefix);
+            }
             if (canBroadcast && "broadcast".equals(sub)) {
                 return Stream.of("chat", "title", "actionbar")
                         .filter(s -> s.startsWith(prefix))
@@ -666,6 +707,15 @@ public final class AeroCommandService {
 
     /** Tab-complete using the caller's live permission set and live servers/groups. */
     public static List<String> tabComplete(String[] args, Platform platform, List<String> onlinePlayers) {
+        if (args.length == 3 && "modules".equalsIgnoreCase(args[0]) && "reload".equalsIgnoreCase(args[1])) {
+            if (!Permissions.allowsAdmin(platform::hasPermission)) {
+                return Collections.emptyList();
+            }
+            List<String> ids = platform.modules().modules().stream()
+                    .map(ModuleStatus::getId)
+                    .collect(Collectors.toList());
+            return filterByPrefix(ids, args[2].toLowerCase(Locale.ROOT));
+        }
         return tabComplete(
                 args,
                 platform.isProxy(),

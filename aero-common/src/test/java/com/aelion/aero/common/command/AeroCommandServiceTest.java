@@ -1,12 +1,17 @@
 package com.aelion.aero.common.command;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.aelion.aero.common.config.AeroConfig;
 import com.aelion.aero.common.control.BackendEntry;
 import com.aelion.aero.common.control.ProxyBackendRole;
+import com.aelion.aero.common.module.ModuleReport;
+import com.aelion.aero.common.module.ModuleState;
+import com.aelion.aero.common.module.ModuleStatus;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -299,6 +304,57 @@ class AeroCommandServiceTest {
         assertFalse(createProxy.contains("reload"));
     }
 
+    @Test
+    void modulesShowsStatesAndReasons() {
+        RecordingPlatform platform = new RecordingPlatform(false);
+        platform.grantInfoOnly();
+        AeroCommandService.execute(new String[] {"modules"}, platform);
+        assertTrue(platform.lines.get(0).contains("no modules"));
+
+        platform.lines.clear();
+        platform.modules = ModuleReport.of(Arrays.asList(
+                new ModuleStatus("party", "1.2.0", ModuleState.LOADED, null),
+                new ModuleStatus("signs", "1.0.0", ModuleState.HASH_MISMATCH, "file was changed")), null);
+        AeroCommandService.execute(new String[] {"modules"}, platform);
+        assertEquals(2, platform.lines.size());
+        assertTrue(platform.lines.get(0).contains("party 1.2.0"));
+        assertTrue(platform.lines.get(0).contains("loaded"));
+        assertTrue(platform.lines.get(1).contains("hash mismatch"));
+        assertTrue(platform.lines.get(1).contains("file was changed"));
+
+        platform.lines.clear();
+        platform.modules = ModuleReport.of(Collections.emptyList(), "not valid JSON");
+        AeroCommandService.execute(new String[] {"modules"}, platform);
+        assertEquals(1, platform.lines.size());
+        assertTrue(platform.lines.get(0).contains("not valid JSON"));
+    }
+
+    @Test
+    void onlyAdminsReloadModules() {
+        RecordingPlatform platform = new RecordingPlatform(false);
+        platform.modules = ModuleReport.of(Collections.singletonList(
+                new ModuleStatus("party", "1.2.0", ModuleState.LOADED, null)), null);
+
+        platform.grantInfoOnly();
+        AeroCommandService.execute(new String[] {"modules", "reload", "party"}, platform);
+        assertTrue(platform.reloadedModules.isEmpty());
+        assertTrue(AeroCommandService.tabComplete(
+                new String[] {"modules", "reload", ""}, platform, Collections.emptyList()).isEmpty());
+
+        platform.grantAdminOnly();
+        AeroCommandService.execute(new String[] {"modules", "reload", "Party"}, platform);
+        assertEquals(Collections.singletonList("party"), platform.reloadedModules);
+        assertEquals(Collections.singletonList("reload"), AeroCommandService.tabComplete(
+                new String[] {"modules", "r"}, platform, Collections.emptyList()));
+        assertEquals(Collections.singletonList("party"), AeroCommandService.tabComplete(
+                new String[] {"modules", "reload", "p"}, platform, Collections.emptyList()));
+
+        platform.lines.clear();
+        AeroCommandService.execute(new String[] {"modules", "delete", "party"}, platform);
+        assertTrue(platform.lines.get(0).contains("modules [reload"));
+        assertEquals(1, platform.reloadedModules.size());
+    }
+
     private static final class RecordingPlatform implements AeroCommandService.Platform {
         private final List<String> lines = new ArrayList<>();
         private final AtomicBoolean asyncRan = new AtomicBoolean(false);
@@ -308,6 +364,8 @@ class AeroCommandServiceTest {
         private boolean supportsNotify;
         private java.util.UUID senderUuid;
         private boolean notifyEnabled;
+        private ModuleReport modules = ModuleReport.off();
+        private final List<String> reloadedModules = new ArrayList<>();
 
         private RecordingPlatform(boolean proxy) {
             this.proxy = proxy;
@@ -379,6 +437,17 @@ class AeroCommandServiceTest {
         @Override
         public List<BackendEntry> backendsSnapshot() {
             return new ArrayList<>(backends);
+        }
+
+        @Override
+        public ModuleReport modules() {
+            return modules;
+        }
+
+        @Override
+        public AeroCommandService.ActionResult reloadModule(String id) {
+            reloadedModules.add(id);
+            return AeroCommandService.ActionResult.ok("reloaded");
         }
 
         @Override

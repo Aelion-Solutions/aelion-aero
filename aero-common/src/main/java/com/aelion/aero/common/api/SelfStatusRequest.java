@@ -1,6 +1,11 @@
 package com.aelion.aero.common.api;
 
+import com.aelion.aero.common.AeroVersion;
+import com.aelion.aero.common.module.ModuleManager;
+import com.aelion.aero.common.module.ModuleReport;
+import com.aelion.aero.common.module.ModuleStatus;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.List;
 
 /**
  * Body for {@code POST /api/aero/v1/self/status}.
@@ -23,6 +28,10 @@ public final class SelfStatusRequest {
     private Long heapMaxMb;
     private String readinessState;
     private String readinessReason;
+    private String aeroVersion;
+    private Integer moduleApi;
+    private List<ModuleStatus> modules;
+    private String modulesError;
 
     public SelfStatusRequest() {
     }
@@ -151,5 +160,32 @@ public final class SelfStatusRequest {
 
     public void setReadinessReason(String readinessReason) {
         this.readinessReason = readinessReason;
+    }
+
+    /** Add the state of all modules. Without a module list the request stays as it is. */
+    public void setModuleReport(ModuleReport report) {
+        if (!report.active()) {
+            return;
+        }
+        aeroVersion = AeroVersion.running();
+        moduleApi = Integer.valueOf(ModuleManager.MODULE_API);
+        modules = report.modules();
+        modulesError = report.error();
+    }
+
+    public String getAeroVersion() {
+        return aeroVersion;
+    }
+
+    public Integer getModuleApi() {
+        return moduleApi;
+    }
+
+    public List<ModuleStatus> getModules() {
+        return modules;
+    }
+
+    public String getModulesError() {
+        return modulesError;
     }
 }
