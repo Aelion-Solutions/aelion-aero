@@ -28,3 +28,7 @@ tasks.shadowJar {
     // Servers before 1.19.3 have an older SnakeYAML, which would win over the one in this JAR.
     relocate("org.yaml.snakeyaml", "com.aelion.aero.libs.snakeyaml")
 }
+
+tasks.assemble {
+    dependsOn(tasks.shadowJar)
+}
