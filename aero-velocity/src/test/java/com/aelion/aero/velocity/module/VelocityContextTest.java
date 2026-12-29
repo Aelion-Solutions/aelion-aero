@@ -76,7 +76,7 @@ class VelocityContextTest {
             zip.closeEntry();
         }
         modules = new ModuleManager(folder, List.of("demo"), new VelocityModulePlatform(
-                this, stubProxy(), LoggerFactory.getLogger("test"), reservations));
+                this, stubProxy(), LoggerFactory.getLogger("test"), reservations, () -> ""));
         modules.start(null);
         assertNull(modules.report().modules().get(0).getReason());
         assertEquals("loaded", modules.report().modules().get(0).getState());

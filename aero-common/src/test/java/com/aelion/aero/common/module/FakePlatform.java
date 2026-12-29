@@ -25,6 +25,7 @@ final class FakePlatform implements ModulePlatform {
     List<String> log = new ArrayList<String>();
     final Set<String> installed = new HashSet<String>();
     final Set<String> enabled = new HashSet<String>();
+    final Map<String, ClassLoader> plugins = new HashMap<String, ClassLoader>();
     final List<Runnable> tasks = new ArrayList<Runnable>();
     final Map<String, FakeContext> commands = new HashMap<String, FakeContext>();
 
@@ -46,6 +47,16 @@ final class FakePlatform implements ModulePlatform {
     @Override
     public boolean isPluginEnabled(String name) {
         return enabled.contains(name);
+    }
+
+    @Override
+    public ClassLoader pluginClassLoader(String name) {
+        return plugins.get(name);
+    }
+
+    @Override
+    public String serverId() {
+        return "server-1";
     }
 
     @Override

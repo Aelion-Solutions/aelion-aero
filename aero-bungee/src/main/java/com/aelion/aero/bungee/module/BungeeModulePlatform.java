@@ -3,6 +3,7 @@ package com.aelion.aero.bungee.module;
 import com.aelion.aero.common.control.SlotReservations;
 import com.aelion.aero.common.module.ModuleContextBase;
 import com.aelion.aero.common.module.ModulePlatform;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import net.md_5.bungee.api.plugin.Plugin;
 
@@ -11,10 +12,12 @@ public final class BungeeModulePlatform implements ModulePlatform {
 
     private final Plugin aero;
     private final SlotReservations reservations;
+    private final Supplier<String> serverId;
 
-    public BungeeModulePlatform(Plugin aero, SlotReservations reservations) {
+    public BungeeModulePlatform(Plugin aero, SlotReservations reservations, Supplier<String> serverId) {
         this.aero = aero;
         this.reservations = reservations;
+        this.serverId = serverId;
     }
 
     @Override
@@ -29,18 +32,34 @@ public final class BungeeModulePlatform implements ModulePlatform {
 
     @Override
     public boolean isPluginInstalled(String name) {
+        return find(name) != null;
+    }
+
+    private Plugin find(String name) {
         for (Plugin plugin : aero.getProxy().getPluginManager().getPlugins()) {
             if (name.equalsIgnoreCase(plugin.getDescription().getName())) {
-                return true;
+                return plugin;
             }
         }
-        return false;
+        return null;
     }
 
     /** BungeeCord has no disabled plugins. */
     @Override
     public boolean isPluginEnabled(String name) {
         return isPluginInstalled(name);
+    }
+
+    /** BungeeCord loads all plugins before Aero starts, but this one may not be enabled yet. */
+    @Override
+    public ClassLoader pluginClassLoader(String name) {
+        Plugin plugin = find(name);
+        return plugin == null ? null : plugin.getClass().getClassLoader();
+    }
+
+    @Override
+    public String serverId() {
+        return serverId.get();
     }
 
     @Override

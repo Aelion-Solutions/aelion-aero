@@ -403,6 +403,7 @@ public final class ModuleManager {
 
     private void start(Slot slot, List<ModuleClassLoader> needed, AeroFleetService fleet) throws ModuleException {
         ModuleManifest manifest = slot.manifest;
+        List<ClassLoader> plugins = pluginLoaders(manifest);
         try {
             slot.defaultConfig = slot.jar.file(YamlModuleConfig.FILE_NAME, MAX_DEFAULT_CONFIG_BYTES);
             Path folder = createDataFolder(manifest);
@@ -413,7 +414,8 @@ public final class ModuleManager {
                     slot.file.toUri().toURL(),
                     platform.serverClassLoader(),
                     AeroModule.class.getClassLoader(),
-                    needed);
+                    needed,
+                    plugins);
             loaders.add(slot.loader);
             slot.scope = new ModuleScope(slot.loader, manifest.name, platform);
             slot.context = platform.createContext(new ModuleContextBase.Parts(
@@ -421,6 +423,7 @@ public final class ModuleManager {
                     folder,
                     slot.scope,
                     new ModuleFleet(fleet, slot.loader, slot.scope),
+                    platform::serverId,
                     YamlModuleConfig.load(folder, slot.defaultConfig)));
             running = slot.id;
             slot.scope.callOrThrow(() -> {
@@ -438,6 +441,18 @@ public final class ModuleManager {
             }
             throw asModuleException("Could not start", e);
         }
+    }
+
+    private List<ClassLoader> pluginLoaders(ModuleManifest manifest) throws ModuleException {
+        List<ClassLoader> plugins = new ArrayList<ClassLoader>();
+        for (String name : manifest.needsPlugins) {
+            ClassLoader plugin = platform.pluginClassLoader(name);
+            if (plugin == null) {
+                throw new ModuleException("Needs the plugin " + name + ", which is not installed");
+            }
+            plugins.add(plugin);
+        }
+        return plugins;
     }
 
     @SuppressWarnings("unchecked")

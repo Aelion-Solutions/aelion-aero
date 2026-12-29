@@ -40,6 +40,13 @@ public interface ModuleContext {
      */
     AeroFleetService fleet();
 
+    /**
+     * Id of the server or proxy the module runs on. Find it in {@link #fleet()} for its name and group.
+     *
+     * @return id in the panel, empty if Aero is not connected to one
+     */
+    String serverId();
+
     /** @return scheduler for tasks of this module */
     ModuleScheduler scheduler();
 
