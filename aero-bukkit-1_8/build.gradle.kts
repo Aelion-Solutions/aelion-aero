@@ -26,7 +26,8 @@ tasks.shadowJar {
     archiveFileName.set("aero-bukkit-1_8-${project.version}.jar")
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     // Servers before 1.19.3 have an older SnakeYAML, which would win over the one in this JAR.
-    relocate("org.yaml.snakeyaml", "com.aelion.aero.libs.snakeyaml")
+    // Outside com.aelion.aero, because the API guard trusts that package.
+    relocate("org.yaml.snakeyaml", "com.aelion.libs.snakeyaml")
 }
 
 tasks.assemble {
