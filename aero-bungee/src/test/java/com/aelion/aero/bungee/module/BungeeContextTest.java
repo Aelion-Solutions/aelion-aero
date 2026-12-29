@@ -106,7 +106,7 @@ class BungeeContextTest {
                 return proxy.getLogger();
             }
         };
-        modules = new ModuleManager(aero, List.of("demo"), new BungeeModulePlatform(plugin, reservations));
+        modules = new ModuleManager(aero, List.of("demo"), new BungeeModulePlatform(plugin, reservations, () -> ""));
         modules.start(null);
         assertNull(modules.report().modules().get(0).getReason());
         assertEquals("loaded", modules.report().modules().get(0).getState());

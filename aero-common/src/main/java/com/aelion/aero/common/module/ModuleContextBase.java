@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Supplier;
 
 /** The parts of a module's context that are the same on every platform. */
 public abstract class ModuleContextBase implements ModuleContext {
@@ -21,6 +22,7 @@ public abstract class ModuleContextBase implements ModuleContext {
         final Path dataFolder;
         final ModuleScope scope;
         final AeroFleetService fleet;
+        final Supplier<String> serverId;
         final ModuleConfig config;
 
         Parts(
@@ -28,12 +30,14 @@ public abstract class ModuleContextBase implements ModuleContext {
                 Path dataFolder,
                 ModuleScope scope,
                 AeroFleetService fleet,
+                Supplier<String> serverId,
                 ModuleConfig config
         ) {
             this.manifest = manifest;
             this.dataFolder = dataFolder;
             this.scope = scope;
             this.fleet = fleet;
+            this.serverId = serverId;
             this.config = config;
         }
     }
@@ -87,6 +91,11 @@ public abstract class ModuleContextBase implements ModuleContext {
     @Override
     public final AeroFleetService fleet() {
         return parts.fleet;
+    }
+
+    @Override
+    public final String serverId() {
+        return parts.serverId.get();
     }
 
     /** Run a module's command for a sender, checking the permission first. */

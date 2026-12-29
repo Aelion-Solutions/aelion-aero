@@ -128,7 +128,9 @@ public final class AeroBungeePlugin extends Plugin {
                         registryService, sessionTracker, joinQueueService, transfers, this::aeroConfig, getLogger()));
         getProxy().getPluginManager().registerCommand(this, new AeroBungeeCommand(this));
         modules = new ModuleManager(
-                getDataFolder().toPath(), aeroConfig.localModules(), new BungeeModulePlatform(this, reservations));
+                getDataFolder().toPath(),
+                aeroConfig.localModules(),
+                new BungeeModulePlatform(this, reservations, () -> aeroConfig.serverId()));
         fleetService.trustModules(modules);
         modules.start(fleetService);
         moduleReporter = new ProxyModuleReporter(this::moduleReport, this::panelClient);

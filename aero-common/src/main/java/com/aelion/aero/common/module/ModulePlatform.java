@@ -15,6 +15,12 @@ public interface ModulePlatform extends ModuleScope.Log {
     /** Whether a plugin with this name is installed and enabled. */
     boolean isPluginEnabled(String name);
 
+    /** Class loader of a plugin, or {@code null} if the plugin is not installed. */
+    ClassLoader pluginClassLoader(String name);
+
+    /** Id of this server in the panel, empty if Aero is not connected to one. */
+    String serverId();
+
     /** Create the context a module gets. */
     ModuleContextBase createContext(ModuleContextBase.Parts parts);
 }

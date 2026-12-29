@@ -22,6 +22,7 @@ final class ModuleManifest {
     final int moduleApi;
     final String minAero;
     final List<String> needs;
+    final List<String> needsPlugins;
     final String replacesPlugin;
     private final JsonNode main;
 
@@ -43,18 +44,8 @@ final class ModuleManifest {
         if (!main.isObject()) {
             throw invalid("main");
         }
-        List<String> ids = new ArrayList<String>();
-        JsonNode needed = root.path("needs");
-        if (!needed.isMissingNode() && !needed.isNull() && !needed.isArray()) {
-            throw invalid("needs");
-        }
-        for (JsonNode need : needed) {
-            if (!need.isTextual() || !ModuleList.ID.matcher(need.textValue()).matches()) {
-                throw invalid("needs");
-            }
-            ids.add(need.textValue());
-        }
-        this.needs = Collections.unmodifiableList(ids);
+        this.needs = texts(root, "needs", ModuleList.ID);
+        this.needsPlugins = texts(root, "needsPlugins", PLUGIN);
     }
 
     /** Start class for the platform, or {@code null} if the module does not run there. */
@@ -89,6 +80,21 @@ final class ModuleManifest {
             throw invalid(field);
         }
         return value.textValue();
+    }
+
+    private static List<String> texts(JsonNode root, String field, Pattern pattern) throws ModuleException {
+        JsonNode values = root.path(field);
+        if (!values.isMissingNode() && !values.isNull() && !values.isArray()) {
+            throw invalid(field);
+        }
+        List<String> texts = new ArrayList<String>();
+        for (JsonNode value : values) {
+            if (!value.isTextual() || !pattern.matcher(value.textValue()).matches()) {
+                throw invalid(field);
+            }
+            texts.add(value.textValue());
+        }
+        return Collections.unmodifiableList(texts);
     }
 
     private static ModuleException invalid(String field) {

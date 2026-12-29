@@ -13,6 +13,8 @@ import com.aelion.aero.api.FleetSnapshot;
 import com.aelion.aero.common.config.AeroConfig.ApiWhitelistConfig;
 import com.aelion.aero.common.security.ApiWhitelistGuard;
 import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -323,6 +325,62 @@ class ModuleManagerTest {
         jars.module("c").body(LOG_LIFECYCLE).with("\"needs\": [\"nowhere\"]").listed(false);
 
         assertEquals("a=failed b=failed c=failed", states(start()));
+    }
+
+    @Test
+    void showsTheClassesOfAPluginOnlyToModulesThatNameIt() throws Exception {
+        Path plugin = jars.module("ranks").body(LOG_LIFECYCLE + "\npublic static String hello() { return \"hello\"; }")
+                .build();
+        String useIt = "public void enable(ModuleContext c) { c.logger().info(mod.ranks.Main.hello()); }";
+        jars.module("friend").uses(plugin).with("\"needsPlugins\": [\"Ranks\"]").body(useIt).listed(false);
+        jars.module("nosy").uses(plugin).body(useIt).listed(false);
+        try (URLClassLoader loader = new URLClassLoader(
+                new URL[] {plugin.toUri().toURL()}, getClass().getClassLoader())) {
+            platform.plugins.put("Ranks", loader);
+
+            assertEquals("friend=loaded nosy=failed", states(start()));
+            assertTrue(platform.log.contains("[friend] hello"));
+        }
+    }
+
+    @Test
+    void hidesAeroInternalsEvenIfAPluginSeesThem() throws Exception {
+        jars.module("nosy").with("\"needsPlugins\": [\"Ranks\"]")
+                .body("public void enable(ModuleContext c) throws Exception {\n"
+                        + "  Class.forName(\"com.aelion.aero.common.AeroIo\");\n}").listed(false);
+        platform.plugins.put("Ranks", getClass().getClassLoader());
+
+        assertEquals("nosy=failed", states(start()));
+    }
+
+    @Test
+    void refusesAModuleWithoutThePluginItNeeds() throws Exception {
+        jars.module("friend").body(LOG_LIFECYCLE).with("\"needsPlugins\": [\"Ranks\"]").listed(true);
+
+        ModuleManager manager = start();
+
+        assertEquals("friend=failed", states(manager));
+        assertEquals("Needs the plugin Ranks, which is not installed", reason(manager));
+        assertFalse(manager.provides("module:friend"));
+    }
+
+    @Test
+    void refusesABadListOfPlugins() throws Exception {
+        jars.module("friend").body(LOG_LIFECYCLE).with("\"needsPlugins\": \"Ranks\"").listed(false);
+
+        ModuleManager manager = start();
+
+        assertEquals("aero-module.json has a missing or invalid \"needsPlugins\"", reason(manager));
+    }
+
+    @Test
+    void tellsTheModuleWhichServerItIsOn() throws Exception {
+        jars.module("signs").body("public void enable(ModuleContext c) { c.logger().info(c.serverId()); }")
+                .listed(false);
+
+        start();
+
+        assertTrue(platform.log.contains("[signs] server-1"));
     }
 
     @Test

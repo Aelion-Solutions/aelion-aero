@@ -171,7 +171,9 @@ public final class BukkitAeroBootstrap {
     private void startFleet() {
         ensureRuntime();
         modules = new ModuleManager(
-                plugin.getDataFolder().toPath(), config().localModules(), new BukkitModulePlatform(plugin));
+                plugin.getDataFolder().toPath(),
+                config().localModules(),
+                new BukkitModulePlatform(plugin, () -> configRef.get().serverId()));
         // Activate readiness gate fail-closed from tick 0 before registering services or accepting logins.
         readinessGate = new BukkitReadinessGate(
                 plugin,

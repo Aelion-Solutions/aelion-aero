@@ -163,9 +163,10 @@ public final class HelloModule implements AeroModule<VelocityModuleContext> {
 | `main` | Start class for `bukkit`, `velocity` and `bungee`. A module does not run on a platform that is not listed |
 | `minAero` | Oldest Aero version that works, for example `0.7.0` |
 | `needs` | Ids of modules that must load first. Their classes are visible to this module |
+| `needsPlugins` | Names of plugins whose classes this module uses, for example `["LuckPerms"]`. The module does not load if one is not installed. On Bukkit and BungeeCord, such a plugin may be enabled later than the module |
 | `replacesPlugin` | Name of the plugin this module used to be. The module is skipped while that plugin is installed |
 
-Modules see `aero-api`, the module API and the server, but no other classes of Aero. Libraries have to be inside the module's JAR; a `Class-Path` in its manifest is ignored. Aero reads the JAR into memory, so version-specific classes of multi-release JARs and libraries that scan the class path do not work.
+Modules see `aero-api`, the module API and the server, but no other classes of Aero, and other plugins only with `needsPlugins`. On Velocity and BungeeCord, a plugin named there also gives access to classes of all other plugins, so do not rely on classes of plugins you did not name. Compile against the API of such a plugin and do not put it into the JAR. Libraries have to be inside the module's JAR; a `Class-Path` in its manifest is ignored. Aero reads the JAR into memory, so version-specific classes of multi-release JARs and libraries that scan the class path do not work.
 
 To try a module on your own server, put the JAR into `modules/` and its id into Aero's `config.yml`:
 

@@ -23,7 +23,8 @@ import java.util.Map;
 
 /**
  * Class loader of one module. It finds, in this order: the API packages in Aero, the server, the
- * module's own JAR and the modules named under {@code needs}. Everything else in Aero stays hidden.
+ * module's own JAR, the modules named under {@code needs} and the plugins named under
+ * {@code needsPlugins}. Everything else in Aero stays hidden.
  *
  * <p>It works from the checked content of the JAR and never opens a file. That also means that a
  * {@code Class-Path} in the JAR's manifest loads nothing.
@@ -48,6 +49,7 @@ public final class ModuleClassLoader extends ClassLoader {
     private final ClassLoader server;
     private final ClassLoader aero;
     private final List<ModuleClassLoader> needed;
+    private final List<ClassLoader> plugins;
     private final ProtectionDomain domain;
     private final URLStreamHandler handler = new URLStreamHandler() {
         @Override
@@ -69,7 +71,8 @@ public final class ModuleClassLoader extends ClassLoader {
             URL origin,
             ClassLoader server,
             ClassLoader aero,
-            List<ModuleClassLoader> needed
+            List<ModuleClassLoader> needed,
+            List<ClassLoader> plugins
     ) {
         super(server);
         this.moduleId = moduleId;
@@ -83,6 +86,7 @@ public final class ModuleClassLoader extends ClassLoader {
         this.server = server;
         this.aero = aero;
         this.needed = needed;
+        this.plugins = plugins;
         this.domain = new ProtectionDomain(new CodeSource(origin, (Certificate[]) null), null, this, null);
     }
 
@@ -120,6 +124,13 @@ public final class ModuleClassLoader extends ClassLoader {
             for (ModuleClassLoader other : needed) {
                 if (other.contains(name)) {
                     return other.loadClass(name);
+                }
+            }
+            for (ClassLoader plugin : plugins) {
+                try {
+                    return plugin.loadClass(name);
+                } catch (ClassNotFoundException notThere) {
+                    // Maybe in the next one.
                 }
             }
             throw e;

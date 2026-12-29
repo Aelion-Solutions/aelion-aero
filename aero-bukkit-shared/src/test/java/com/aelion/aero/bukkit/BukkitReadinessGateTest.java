@@ -579,7 +579,7 @@ class BukkitReadinessGateTest {
                 + "\"version\": \"1.0.0\", \"file\": \"party-1.0.0.jar\", \"sha256\": \""
                 + String.join("", Collections.nCopies(64, "0"))
                 + "\", \"required\": true}]}").getBytes(StandardCharsets.UTF_8));
-        ModuleManager modules = new ModuleManager(folder, Collections.emptyList(), new BukkitModulePlatform(null) {
+        ModuleManager modules = new ModuleManager(folder, Collections.emptyList(), new BukkitModulePlatform(null, () -> "") {
             @Override
             public boolean isPluginInstalled(String name) {
                 return false;
@@ -608,7 +608,7 @@ class BukkitReadinessGateTest {
 
     @Test
     void staysOffWithoutAModuleList(@TempDir Path folder) {
-        ModuleManager modules = new ModuleManager(folder, Collections.emptyList(), new BukkitModulePlatform(null));
+        ModuleManager modules = new ModuleManager(folder, Collections.emptyList(), new BukkitModulePlatform(null, () -> ""));
         AeroConfig config = new AeroConfig("", "", "", AeroConfig.ControlConfig.disabled());
         BukkitReadinessGate gate = new BukkitReadinessGate(
                 null, new AtomicReference<>(config), () -> { }, () -> null, modules);

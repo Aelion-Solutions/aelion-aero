@@ -2,6 +2,7 @@ package com.aelion.aero.bukkit.module;
 
 import com.aelion.aero.common.module.ModuleContextBase;
 import com.aelion.aero.common.module.ModulePlatform;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -10,9 +11,11 @@ import org.bukkit.plugin.java.JavaPlugin;
 public class BukkitModulePlatform implements ModulePlatform {
 
     private final JavaPlugin aero;
+    private final Supplier<String> serverId;
 
-    public BukkitModulePlatform(JavaPlugin aero) {
+    public BukkitModulePlatform(JavaPlugin aero, Supplier<String> serverId) {
         this.aero = aero;
+        this.serverId = serverId;
     }
 
     @Override
@@ -34,6 +37,18 @@ public class BukkitModulePlatform implements ModulePlatform {
     public boolean isPluginEnabled(String name) {
         Plugin plugin = find(name);
         return plugin != null && plugin.isEnabled();
+    }
+
+    /** All plugins are loaded before Aero starts, but this one may not be enabled yet. */
+    @Override
+    public ClassLoader pluginClassLoader(String name) {
+        Plugin plugin = find(name);
+        return plugin == null ? null : plugin.getClass().getClassLoader();
+    }
+
+    @Override
+    public String serverId() {
+        return serverId.get();
     }
 
     private Plugin find(String name) {
