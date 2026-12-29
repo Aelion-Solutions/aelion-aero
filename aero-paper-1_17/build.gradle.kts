@@ -1,3 +1,7 @@
+plugins {
+    id("com.gradleup.shadow")
+}
+
 dependencies {
     compileOnly("io.papermc.paper:paper-api:1.17.1-R0.1-SNAPSHOT")
     implementation(project(":aero-bukkit-shared"))
@@ -15,12 +19,12 @@ tasks.processResources {
 }
 
 tasks.jar {
-    dependsOn(configurations.runtimeClasspath)
-    dependsOn(":aero-bukkit-shared:jar")
-    dependsOn(":aero-common:jar")
+    archiveClassifier.set("plain")
+}
+
+tasks.shadowJar {
     archiveFileName.set("aero-paper-1_17-${project.version}.jar")
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    from({
-        configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) }
-    })
+    // Servers before 1.19.3 have an older SnakeYAML, which would win over the one in this JAR.
+    relocate("org.yaml.snakeyaml", "com.aelion.aero.libs.snakeyaml")
 }

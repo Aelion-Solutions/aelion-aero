@@ -1,5 +1,6 @@
 plugins {
     java
+    id("com.gradleup.shadow") version "8.3.10" apply false
 }
 
 fun sanitizedVersion(raw: String): String = raw.substringBefore('#').trim()
