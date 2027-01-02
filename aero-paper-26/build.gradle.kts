@@ -5,7 +5,7 @@ java {
 }
 
 dependencies {
-    compileOnly("io.papermc.paper:paper-api:26.4.1.build.93-beta")
+    compileOnly("io.papermc.paper:paper-api:26.4.1.build.103-beta")
     implementation(project(":aero-bukkit-shared"))
 }
 
