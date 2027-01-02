@@ -1,12 +1,12 @@
 dependencies {
     // BungeeCord itself and not Waterfall, whose API has methods that BungeeCord lacks.
-    compileOnly("net.md-5:bungeecord-api:1.21-R0.3") {
+    compileOnly("net.md-5:bungeecord-api:1.21-R0.4") {
         exclude(group = "com.mojang")
     }
     implementation(project(":aero-common"))
     implementation(project(":aero-module-api-bungee"))
 
-    testImplementation("net.md-5:bungeecord-api:1.21-R0.3") {
+    testImplementation("net.md-5:bungeecord-api:1.21-R0.4") {
         exclude(group = "com.mojang")
     }
     testImplementation(platform("org.junit:junit-bom:5.14.5"))
